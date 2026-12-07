@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TUNIM — Mapa de rutas</title>
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<!--
+  PRUEBA — Mapa de rutas para el propietario (archivo NUEVO, 7 dic 2026).
+  · Solo LEE de Firestore: usuarios, geocerca_eventos, recorridos_operativos.
+    No escribe nada y no toca index.html ni propietario.html.
+  · Las geocercas y trazados son copia exacta de index.html (líneas 1424-1605).
+    Si se cambian allá, hay que copiarlos aquí también.
+  · Mapa: OpenStreetMap con Leaflet 1.9.4 (gratis, sin llave).
+  · Con ?demo=1 muestra datos simulados sin conectarse a Firebase.
+-->
+<style>
+:root{
+  --noche-0:#080B10; --noche-1:#0D1219; --noche-2:#141B25;
+  --linea:#26303D; --linea-fuerte:#3A4757;
+  --texto:#EAF0F7; --texto-sec:#8C9BAF; --texto-mute:#5A6779;
+  --ambar:#FFB020; --ambar-suave:#3A2B0F;
+  --verde:#2FD48A; --verde-suave:#0F2B21;
+  --rojo:#FF5D5D; --rojo-suave:#3A1414;
+  --ida:#3D8BFF; --vuelta:#FF7A45;
+}
+*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent;min-width:0}
+html,body{width:100%;min-height:100vh;background:var(--noche-0);color:var(--texto);font-family:'Inter',sans-serif}
+.wrap{max-width:1100px;margin:0 auto;min-height:100vh;display:flex;flex-direction:column}
+.hidden{display:none !important}
+.centro{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px 24px;text-align:center}
+.login-logo{font-family:'Bebas Neue',sans-serif;font-size:2.6rem;letter-spacing:5px}
+.login-logo span{color:var(--ambar)}
+.login-sub{font-size:0.75rem;color:var(--texto-mute);margin:6px 0 28px}
+.msg{font-size:0.9rem;color:var(--texto-sec);line-height:1.6;margin-bottom:20px;max-width:340px}
+.msg strong{color:var(--texto)}
+.btn-google{width:100%;max-width:320px;min-height:48px;background:#fff;border:none;border-radius:12px;cursor:pointer;font:600 0.95rem 'Inter',sans-serif;color:#1f1f1f}
+.btn-sec{margin-top:12px;background:none;border:1px solid var(--linea);color:var(--texto-sec);font-size:0.8rem;min-height:40px;padding:0 18px;border-radius:20px;cursor:pointer}
+.error{color:var(--rojo);font-size:0.8rem;padding:8px 12px;background:var(--rojo-suave);border-radius:8px;margin-top:14px;max-width:340px}
+.header{padding:14px 18px;background:var(--noche-1);border-bottom:1px solid var(--linea);display:flex;align-items:center;justify-content:space-between;gap:10px}
+.header-marca{font-family:'Bebas Neue',sans-serif;font-size:1.3rem;letter-spacing:3px}
+.header-marca span{color:var(--ambar)}
+.header-quien{font-size:0.72rem;color:var(--texto-sec);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:60vw}
+.btn-salir{background:none;border:1px solid var(--linea);color:var(--texto-sec);font-size:0.75rem;min-height:36px;padding:0 12px;border-radius:14px;cursor:pointer;flex-shrink:0;text-decoration:none;display:inline-flex;align-items:center}
+.demo{background:var(--ambar-suave);color:var(--ambar);font-size:0.8rem;padding:8px 18px;border-bottom:1px solid var(--linea)}
+.barra{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;padding:12px 18px}
+.placas{display:flex;gap:8px;flex-wrap:wrap}
+.chip{min-height:40px;padding:0 14px;border-radius:20px;border:1px solid var(--linea-fuerte);background:var(--noche-2);color:var(--texto-sec);font:500 0.85rem 'JetBrains Mono',monospace;letter-spacing:1px;cursor:pointer}
+.chip.on{background:var(--ambar);border-color:var(--ambar);color:#111;font-weight:700}
+.fecha{display:flex;align-items:center;gap:6px;font-size:0.8rem;color:var(--texto-sec)}
+.fecha input{min-height:40px;background:var(--noche-2);border:1px solid var(--linea-fuerte);border-radius:10px;color:var(--texto);padding:0 10px;font:16px 'Inter',sans-serif;color-scheme:dark}
+.capas{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:0.8rem;color:var(--texto-sec)}
+.capas label{display:flex;align-items:center;gap:6px;cursor:pointer;min-height:32px}
+.capas i{display:inline-block;width:18px;height:4px;border-radius:2px}
+.cuerpo{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:14px;padding:0 18px 18px;flex:1}
+#mapa{height:min(68vh,640px);min-height:360px;border-radius:14px;border:1px solid var(--linea);background:#dfe6ea}
+.panel{display:flex;flex-direction:column;gap:12px}
+.card{background:var(--noche-1);border:1px solid var(--linea);border-radius:14px;padding:14px}
+.card h3{font-size:0.95rem;margin-bottom:8px}
+.cifras{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.cifra b{display:block;font-family:'Bebas Neue',sans-serif;font-size:1.9rem;letter-spacing:1px;line-height:1}
+.cifra span{font-size:0.72rem;color:var(--texto-sec)}
+.lista{list-style:none;display:grid;gap:6px;max-height:330px;overflow-y:auto}
+.lista li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:baseline;font-size:0.82rem;padding:6px 0;border-bottom:1px solid var(--linea)}
+.lista .h{font-family:'JetBrains Mono',monospace;color:var(--ambar);white-space:nowrap}
+.lista .d{color:var(--texto-sec);white-space:nowrap;font-variant-numeric:tabular-nums}
+.lento{color:var(--rojo)!important;font-weight:600}
+.nota{font-size:0.75rem;color:var(--texto-mute);line-height:1.5}
+.vacio{font-size:0.82rem;color:var(--texto-sec);line-height:1.5}
+.aviso{font-size:0.8rem;color:var(--rojo);background:var(--rojo-suave);border-radius:8px;padding:8px 10px;line-height:1.5}
+.num{background:var(--ambar);color:#111;border:2px solid #111;border-radius:50%;width:24px!important;height:24px!important;display:grid;place-items:center;font:700 11px 'Inter',sans-serif}
+.leaflet-popup-content{font:13px/1.45 'Inter',sans-serif}
+@media(max-width:860px){.cuerpo{grid-template-columns:minmax(0,1fr)}#mapa{height:55vh}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="centro" id="pCargando"><div class="login-logo">TU<span>NIM</span></div><div class="login-sub">Cargando…</div></div>
+
+  <div class="centro hidden" id="pLogin">
+    <div class="login-logo">TU<span>NIM</span></div>
+    <div class="login-sub">Mapa de rutas · Portal del propietario</div>
+    <div class="msg">Entra con la misma cuenta de Google que usas en el portal.</div>
+    <button class="btn-google" id="btnGoogle">Entrar con Google</button>
+    <div class="error hidden" id="loginError"></div>
+  </div>
+
+  <div class="centro hidden" id="pSinAcceso">
+    <div class="login-logo">TU<span>NIM</span></div>
+    <div class="msg" id="sinAccesoTxt">Esta cuenta aún no tiene acceso.</div>
+    <button class="btn-sec" id="btnOtraCuenta">Usar otra cuenta</button>
+  </div>
+
+  <div class="hidden" id="pApp" style="flex:1;flex-direction:column">
+    <div class="header">
+      <div><div class="header-marca">TU<span>NIM</span> · Mapa</div><div class="header-quien" id="headerQuien">—</div></div>
+      <div style="display:flex;gap:8px"><a class="btn-salir" href="propietario.html">Portal</a><button class="btn-salir" id="btnSalir">Salir</button></div>
+    </div>
+    <div class="demo hidden" id="avisoDemo">Datos simulados de prueba (modo demo). No son recorridos reales.</div>
+    <div class="barra">
+      <div class="placas" id="placas"></div>
+      <label class="fecha" for="fechaSel">Día <input type="date" id="fechaSel"></label>
+      <div class="capas">
+        <label><input type="checkbox" id="cIda" checked><i style="background:var(--ida)"></i>Ida</label>
+        <label><input type="checkbox" id="cVuelta" checked><i style="background:var(--vuelta)"></i>Vuelta</label>
+        <label><input type="checkbox" id="cTarifa" checked><i style="background:var(--ambar)"></i>Geocercas de tarifa</label>
+        <label><input type="checkbox" id="cOper"><i style="background:var(--verde)"></i>Origen y destino</label>
+      </div>
+    </div>
+    <div class="cuerpo">
+      <div id="mapa" role="region" aria-label="Mapa del corredor"></div>
+      <div class="panel">
+        <div class="card">
+          <h3 id="tituloDia">Hoy</h3>
+          <div class="cifras">
+            <div class="cifra"><b id="nPasos">0</b><span>pasos por geocerca</span></div>
+            <div class="cifra"><b id="nRec">0</b><span>recorridos</span></div>
+            <div class="cifra"><b id="durProm">—</b><span>min promedio</span></div>
+          </div>
+        </div>
+        <div class="card"><h3>Recorridos del día</h3><div id="recorridos" class="vacio">—</div></div>
+        <div class="card"><h3>Paso por geocercas</h3><div id="eventos" class="vacio">—</div></div>
+        <p class="nota">El mapa muestra dónde pasó el bus por las geocercas, no su posición minuto a minuto. «Lento» marca un recorrido que tardó 30% más que la mediana de los últimos 30 días en ese sentido.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script type="module">
+// ── Copia de index.html (GEOCERCAS, GEOCERCAS_OPERATIVAS, TRAZADO_IDA, TRAZADO_VUELTA) ──
+const GEO = {
+  GEOCERCAS: [
+    {"codigo":"G1","nombre":"Soacha — Zona origen","lat":4.5793,"lng":-74.2172,"radio":2000,"tarifas":[],"descripcion":"Origen: $2.300 / $3.300 / $3.700 / $8.000"},
+    {"codigo":"G2","nombre":"Bosa Estación","lat":4.596291,"lng":-74.184517,"radio":400,"tarifas":[2300],"descripcion":"Destino $2.300 — límite corto. Pasajeros de $2.300 deben bajar aquí."},
+    {"codigo":"G3","nombre":"Av. Villavicencio / 1a de Mayo","lat":4.615776,"lng":-74.163056,"radio":350,"tarifas":[3300],"descripcion":"Destino $3.300 — límite medio. Pasajeros de $3.300 deben bajar aquí."},
+    {"codigo":"G4","nombre":"Río Bogotá — Puente Calle 13","lat":4.696532,"lng":-74.173188,"radio":500,"tarifas":[3700],"descripcion":"PUNTO CRÍTICO — frontera urbano/intermunicipal. $3.700 baja en cualquier punto de Bogotá antes de aquí."},
+    {"codigo":"G5","nombre":"Bosa La Despensa","lat":4.6178,"lng":-74.1789,"radio":400,"tarifas":[7000],"descripcion":"Origen $7.000 desde Bogotá hacia Funza/Mosquera"},
+    {"codigo":"G6","nombre":"Peaje Calle 13","lat":4.6756,"lng":-74.1944,"radio":300,"tarifas":[7000,8000],"descripcion":"Confirmación trayecto largo — $8.000. Alerta si $3.700 cruza este punto."},
+    {"codigo":"G7","nombre":"Funza / Mosquera","lat":4.7167,"lng":-74.2133,"radio":1500,"tarifas":[7000,8000,3000],"descripcion":"Destino final intermunicipal — $7.000 / $8.000 / $3.000"},
+    {"codigo":"G8","nombre":"Planadas","lat":4.6456,"lng":-74.1667,"radio":400,"tarifas":[3400],"descripcion":"Tarifa única $3.400 — bloquea todas las demás tarifas"},
+    {"codigo":"G9","nombre":"Calle 13 con Cali","lat":4.662012,"lng":-74.138051,"radio":400,"tarifas":[6200],"descripcion":"Destino/origen $6.200 — Calle 13 con Cali ↔ Funza/Mosquera (bidireccional)"},
+    {"codigo":"G10","nombre":"Portal Dorado","lat":4.6944,"lng":-74.1478,"radio":350,"tarifas":[3400],"descripcion":"Destino ruta Planadas — tarifa única $3.400"}
+  ],
+  GEOCERCAS_OPERATIVAS: [
+    {"id":"san_humberto","nombre":"San Humberto","lat":4.5712403,"lng":-74.2163023,"radio":800,"tipo":"origen","sentido":"ida"},
+    {"id":"llanos","nombre":"Llanos","lat":4.5802205,"lng":-74.2456135,"radio":600,"tipo":"origen","sentido":"ida"},
+    {"id":"ciudad_verde","nombre":"Ciudad Verde","lat":4.6155566,"lng":-74.2190992,"radio":500,"tipo":"origen_bifurcacion","sentido":"ida"},
+    {"id":"villa_paul","nombre":"Villa Paul","lat":4.7420775,"lng":-74.227596,"radio":600,"tipo":"origen_y_destino","sentido":"vuelta"},
+    {"id":"inpec","nombre":"INPEC","lat":4.735205,"lng":-74.183712,"radio":500,"tipo":"origen_y_destino","sentido":"vuelta"}
+  ],
+  TRAZADO_IDA: [
+    {"nombre":"San Humberto","lat":4.5716481,"lng":-74.2156921},
+    {"nombre":"Primera de Mayo (zona)","lat":4.629852,"lng":-74.168225},
+    {"nombre":"Calle 13 con Cali","lat":4.662012,"lng":-74.138051},
+    {"nombre":"Río Bogotá","lat":4.696532,"lng":-74.173188},
+    {"nombre":"Sena Mosquera","lat":4.69713,"lng":-74.214852},
+    {"nombre":"Entrada Parque Mosquera","lat":4.702845,"lng":-74.226423},
+    {"nombre":"Biblioteca Mosquera","lat":4.70974,"lng":-74.225449},
+    {"nombre":"Bienvenidos a Funza","lat":4.714231,"lng":-74.216716},
+    {"nombre":"Tránsito de Funza","lat":4.718153,"lng":-74.212163},
+    {"nombre":"Cai Siete Trojes","lat":4.730691,"lng":-74.219801},
+    {"nombre":"Villa Paul","lat":4.741894,"lng":-74.227311}
+  ],
+  TRAZADO_VUELTA: [
+    {"nombre":"Villa Paul","lat":4.741894,"lng":-74.227311},
+    {"nombre":"Bifurcación post-Villa Paul","lat":4.72883,"lng":-74.221807},
+    {"nombre":"Tránsito de Funza","lat":4.718028,"lng":-74.213393},
+    {"nombre":"Biblioteca Mosquera","lat":4.715072,"lng":-74.214586},
+    {"nombre":"Saliendo Mosquera","lat":4.706586,"lng":-74.229783},
+    {"nombre":"Antes de Río Bogotá","lat":4.701981,"lng":-74.233918},
+    {"nombre":"Zona Franca","lat":4.67804,"lng":-74.154162},
+    {"nombre":"Hacia Soacha","lat":4.656603,"lng":-74.138979},
+    {"nombre":"Av. Cali con Calle 38","lat":4.635235,"lng":-74.162346},
+    {"nombre":"Primera de Mayo","lat":4.615776,"lng":-74.163056},
+    {"nombre":"Bosa Estación","lat":4.596291,"lng":-74.184517}
+  ]
+};
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const dinero = n => "$" + Number(n || 0).toLocaleString("es-CO");
+const DEMO = new URLSearchParams(location.search).get("demo") === "1";
+function hoyColombia(){ return new Date(Date.now() - 5 * 3600 * 1000).toISOString().slice(0, 10); }
+function restarDias(f, n){ const d = new Date(f + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() - n); return d.toISOString().slice(0, 10); }
+function ver(id){
+  ["pCargando","pLogin","pSinAcceso","pApp"].forEach(p => $(p).classList.toggle("hidden", p !== id));
+  $("pApp").style.display = (id === "pApp") ? "flex" : "";
+}
+
+// ── MAPA ──
+let mapa, capas = {}, capaDia = null;
+function crearMapa(){
+  mapa = L.map("mapa", { zoomControl: true });
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19, attribution: '&copy; colaboradores de <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+  }).addTo(mapa);
+  const linea = (pts, color) => L.polyline(pts.map(p => [p.lat, p.lng]), { color, weight: 5, opacity: .85 });
+  const puntos = (pts, color) => pts.map(p => L.circleMarker([p.lat, p.lng], { radius: 4, color, weight: 2, fillColor: "#fff", fillOpacity: 1 }).bindTooltip(esc(p.nombre)));
+  capas.ida = L.layerGroup([linea(GEO.TRAZADO_IDA, "#3D8BFF"), ...puntos(GEO.TRAZADO_IDA, "#3D8BFF")]);
+  capas.vuelta = L.layerGroup([linea(GEO.TRAZADO_VUELTA, "#FF7A45"), ...puntos(GEO.TRAZADO_VUELTA, "#FF7A45")]);
+  capas.tarifa = L.layerGroup(GEO.GEOCERCAS.map(g => L.circle([g.lat, g.lng], { radius: g.radio, color: "#C98400", weight: 2, fillColor: "#FFB020", fillOpacity: .15 })
+    .bindPopup(`<b>${esc(g.codigo)} · ${esc(g.nombre)}</b><br>Radio ${g.radio} m${g.tarifas && g.tarifas.length ? "<br>Tarifas: " + g.tarifas.map(dinero).join(", ") : ""}${g.descripcion ? "<br>" + esc(g.descripcion) : ""}`)));
+  capas.oper = L.layerGroup(GEO.GEOCERCAS_OPERATIVAS.map(g => L.circle([g.lat, g.lng], { radius: g.radio, color: "#1E9E64", weight: 2, dashArray: "6 6", fillColor: "#2FD48A", fillOpacity: .12 })
+    .bindPopup(`<b>${esc(g.nombre)}</b><br>${esc(String(g.tipo).replace(/_/g, " "))} · sentido ${esc(g.sentido)}<br>Radio ${g.radio} m`)));
+  const sw = { cIda: "ida", cVuelta: "vuelta", cTarifa: "tarifa", cOper: "oper" };
+  Object.entries(sw).forEach(([id, k]) => {
+    if($(id).checked) capas[k].addTo(mapa);
+    $(id).addEventListener("change", e => e.target.checked ? capas[k].addTo(mapa) : capas[k].remove());
+  });
+  mapa.fitBounds(L.latLngBounds([...GEO.TRAZADO_IDA, ...GEO.TRAZADO_VUELTA, ...GEO.GEOCERCAS].map(p => [p.lat, p.lng])), { padding: [20, 20] });
+}
+
+// ── DATOS ──
+let leerEventos, leerRecorridos, placaActual = null, perfil = null, pedido = 0;
+
+function mediana(a){ if(!a.length) return null; const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; }
+
+function pintarDia(fecha, eventos, recorridos, historial, errores){
+  $("tituloDia").textContent = fecha === hoyColombia() ? "Hoy · " + placaActual : fecha + " · " + placaActual;
+  const ev = [...eventos].sort((a, b) => String(a.hora).localeCompare(String(b.hora)));
+  const rec = [...recorridos].sort((a, b) => String(a.horaInicio).localeCompare(String(b.horaInicio)));
+  $("nPasos").textContent = ev.length;
+  $("nRec").textContent = rec.length;
+  const durs = rec.map(r => Number(r.duracionMinutos) || 0).filter(n => n > 0);
+  $("durProm").textContent = durs.length ? Math.round(durs.reduce((a, b) => a + b, 0) / durs.length) : "—";
+
+  const med = {};
+  ["ida", "vuelta"].forEach(s => { med[s] = mediana(historial.filter(r => r.sentido === s).map(r => Number(r.duracionMinutos) || 0).filter(n => n > 0)); });
+
+  if(errores.rec) $("recorridos").innerHTML = `<div class="aviso">${esc(errores.rec)}</div>`;
+  else if(!rec.length) $("recorridos").innerHTML = "No hay recorridos completos guardados este día.";
+  else $("recorridos").innerHTML = `<ul class="lista">${rec.map(r => {
+    const d = Number(r.duracionMinutos) || 0, m = med[r.sentido], lento = m && d > m * 1.3;
+    return `<li><span class="h">${esc(String(r.horaInicio || "").slice(0, 5))}</span><span>${esc(r.origenOperativo || "?")} → ${esc(r.destinoOperativo || "?")}</span><span class="d${lento ? " lento" : ""}" title="${m ? "Mediana " + Math.round(m) + " min" : ""}">${d} min${lento ? " · lento" : ""}</span></li>`;
+  }).join("")}</ul>`;
+
+  if(errores.ev) $("eventos").innerHTML = `<div class="aviso">${esc(errores.ev)}</div>`;
+  else if(!ev.length) $("eventos").innerHTML = "El bus no pasó por ninguna geocerca este día, o la app no tenía GPS activo.";
+  else $("eventos").innerHTML = `<ul class="lista">${ev.map((e, i) => `<li><span class="h">${i + 1}. ${esc(String(e.hora || "").slice(0, 5))}</span><span>${esc(e.geocerca)} · ${esc(e.nombre)}</span><span class="d">${e.distancia != null ? esc(e.distancia) + " m" : ""}</span></li>`).join("")}</ul>`;
+
+  if(capaDia) capaDia.remove();
+  const conPos = ev.filter(e => typeof e.lat === "number" && typeof e.lng === "number");
+  const capa = [];
+  if(conPos.length > 1) capa.push(L.polyline(conPos.map(e => [e.lat, e.lng]), { color: "#111", weight: 3, dashArray: "4 8", opacity: .8 }));
+  conPos.forEach(e => capa.push(L.marker([e.lat, e.lng], { icon: L.divIcon({ className: "", html: `<div class="num">${ev.indexOf(e) + 1}</div>`, iconSize: [24, 24], iconAnchor: [12, 12] }) })
+    .bindPopup(`<b>${esc(String(e.hora || "").slice(0, 5))} · ${esc(e.geocerca)}</b><br>${esc(e.nombre)}<br>A ${esc(e.distancia)} m del centro`)));
+  capaDia = L.layerGroup(capa).addTo(mapa);
+  if(conPos.length) mapa.fitBounds(L.latLngBounds(conPos.map(e => [e.lat, e.lng])).pad(0.15), { maxZoom: 14 });
+}
+
+function mensajeError(e, que){
+  if(e && e.code === "permission-denied") return `Firestore no deja leer ${que} con esta cuenta. Hay que ajustar las reglas (ver nota en el archivo).`;
+  return `No se pudo leer ${que}. Revisa la conexión e inténtalo de nuevo.`;
+}
+
+async function cargar(){
+  if(!placaActual) return;
+  const fecha = $("fechaSel").value || hoyColombia(), placa = placaActual, n = ++pedido;
+  $("recorridos").textContent = "Cargando…"; $("eventos").textContent = "Cargando…";
+  const errores = {};
+  const [ev, rec] = await Promise.all([
+    leerEventos(placa, fecha).catch(e => { console.warn(e); errores.ev = mensajeError(e, "los pasos por geocerca"); return []; }),
+    leerRecorridos(placa).catch(e => { console.warn(e); errores.rec = mensajeError(e, "los recorridos"); return []; })
+  ]);
+  if(n !== pedido) return;
+  const desde = restarDias(fecha, 30);
+  pintarDia(fecha, ev, rec.filter(r => r.fecha === fecha), rec.filter(r => r.fecha >= desde && r.fecha <= fecha), errores);
+}
+
+function iniciarApp(){
+  const placas = Array.isArray(perfil.placas) ? perfil.placas.filter(Boolean) : [];
+  $("headerQuien").textContent = (perfil.nombre ? perfil.nombre + " · " : "") + (perfil.correo || "");
+  ver("pApp");
+  if(!mapa) crearMapa();
+  setTimeout(() => mapa.invalidateSize(), 50);
+  $("fechaSel").value = hoyColombia();
+  $("fechaSel").max = hoyColombia();
+  if(!placas.length){ $("placas").innerHTML = '<span class="vacio">Tu cuenta no tiene placas asignadas todavía.</span>'; return; }
+  $("placas").innerHTML = placas.map(p => `<button class="chip" data-placa="${esc(p)}">${esc(p)}</button>`).join("");
+  $("placas").querySelectorAll(".chip").forEach(b => b.addEventListener("click", () => elegir(b.dataset.placa)));
+  elegir(placas[0]);
+}
+function elegir(p){
+  placaActual = p;
+  document.querySelectorAll(".chip").forEach(c => c.classList.toggle("on", c.dataset.placa === p));
+  cargar();
+}
+$("fechaSel").addEventListener("change", cargar);
+
+// ── MODO DEMO: datos simulados, sin Firebase ──
+function iniciarDemo(){
+  $("avisoDemo").classList.remove("hidden");
+  const byC = c => GEO.GEOCERCAS.find(g => g.codigo === c);
+  const paso = (c, hora, dx, dy) => { const g = byC(c); return { placa: "ABC123", geocerca: c, nombre: g.nombre, lat: g.lat + dy, lng: g.lng + dx, distancia: Math.round(Math.hypot(dx, dy) * 111000), hora }; };
+  const hoy = hoyColombia();
+  const eventos = [paso("G1","05:42:10",.002,.001), paso("G2","06:01:33",.001,-.001), paso("G3","06:18:02",-.001,.001), paso("G9","06:44:51",.001,.0008), paso("G4","07:02:15",-.002,.001), paso("G6","07:14:40",.0006,-.0004), paso("G7","07:39:05",.004,.003),
+                   paso("G7","08:20:12",-.003,.002), paso("G6","08:41:30",-.0005,.0003), paso("G4","08:55:48",.001,-.002), paso("G2","10:02:09",-.001,.001), paso("G1","10:21:44",.003,-.002)];
+  const rec = [];
+  for(let i = 1; i <= 30; i++){ const f = restarDias(hoy, i); rec.push({ placa: "ABC123", fecha: f, sentido: "ida", origenOperativo: "San Humberto", destinoOperativo: "Villa Paul", horaInicio: "05:40:00", duracionMinutos: 108 + (i * 7) % 17 }, { placa: "ABC123", fecha: f, sentido: "vuelta", origenOperativo: "Villa Paul", destinoOperativo: "San Humberto", horaInicio: "08:15:00", duracionMinutos: 112 + (i * 5) % 19 }); }
+  rec.push({ placa: "ABC123", fecha: hoy, sentido: "ida", origenOperativo: "San Humberto", destinoOperativo: "Villa Paul", horaInicio: "05:38:20", duracionMinutos: 117 },
+           { placa: "ABC123", fecha: hoy, sentido: "vuelta", origenOperativo: "Villa Paul", destinoOperativo: "San Humberto", horaInicio: "08:16:02", duracionMinutos: 168 });
+  leerEventos = async (p, f) => f === hoy ? eventos : [];
+  leerRecorridos = async () => rec;
+  perfil = { nombre: "Propietario de prueba", correo: "demo", placas: ["ABC123"] };
+  $("btnSalir").classList.add("hidden");
+  iniciarApp();
+}
+
+// ── MODO REAL: Firebase (mismo proyecto y mismo inicio de sesión que propietario.html) ──
+async function iniciarFirebase(){
+  const { initializeApp } = await import("https://www.gstatic.com/firebasejs/11.0.0/firebase-app.js");
+  const { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged, signOut } = await import("https://www.gstatic.com/firebasejs/11.0.0/firebase-auth.js");
+  const { getFirestore, doc, getDoc, collection, query, where, getDocs } = await import("https://www.gstatic.com/firebasejs/11.0.0/firebase-firestore.js");
+  const app = initializeApp({
+    apiKey: "AIzaSyB79LJkoSH9pGy7H7U3jAyRt0ge_Hm0Jvc",
+    authDomain: "tunim-9064e.firebaseapp.com",
+    projectId: "tunim-9064e",
+    storageBucket: "tunim-9064e.firebasestorage.app",
+    messagingSenderId: "948598556990",
+    appId: "1:948598556990:web:00390ceefa5e5962f5846f"
+  }, "propietario");
+  const auth = getAuth(app), db = getFirestore(app);
+  const datos = s => s.docs.map(d => d.data());
+  leerEventos = async (placa, fecha) => datos(await getDocs(query(collection(db, "geocerca_eventos"), where("placa", "==", placa), where("fecha", "==", fecha))));
+  leerRecorridos = async placa => datos(await getDocs(query(collection(db, "recorridos_operativos"), where("placa", "==", placa))));
+
+  const proveedor = new GoogleAuthProvider();
+  proveedor.setCustomParameters({ prompt: "select_account" });
+  $("btnGoogle").addEventListener("click", async () => {
+    $("loginError").classList.add("hidden");
+    try{ await signInWithPopup(auth, proveedor); }
+    catch(e){
+      if(e.code === "auth/popup-blocked" || e.code === "auth/operation-not-supported-in-this-environment"){ try{ await signInWithRedirect(auth, proveedor); return; }catch(e2){ e = e2; } }
+      if(e.code === "auth/popup-closed-by-user" || e.code === "auth/cancelled-popup-request") return;
+      $("loginError").textContent = "No se pudo entrar con Google (" + (e.code || "error") + ").";
+      $("loginError").classList.remove("hidden");
+    }
+  });
+  getRedirectResult(auth).catch(() => {});
+  const salir = async () => { perfil = null; placaActual = null; try{ await signOut(auth); }catch(e){} };
+  $("btnSalir").addEventListener("click", salir);
+  $("btnOtraCuenta").addEventListener("click", salir);
+
+  onAuthStateChanged(auth, async user => {
+    if(!user){ ver("pLogin"); return; }
+    ver("pCargando");
+    const correo = (user.email || "").toLowerCase();
+    if(!correo || !user.emailVerified){ sinAcceso("Google no pudo verificar el correo de esta cuenta."); return; }
+    try{
+      const snap = await getDoc(doc(db, "usuarios", correo));
+      if(!snap.exists() || snap.data().activo === false){ sinAcceso("La cuenta <strong>" + esc(correo) + "</strong> aún no tiene acceso. Pide al administrador de TUNIM que la registre."); return; }
+      perfil = snap.data(); perfil.correo = correo;
+      iniciarApp();
+    }catch(e){ console.warn(e); sinAcceso("No se pudo comprobar tu acceso. Revisa tu conexión e inténtalo de nuevo."); }
+  });
+}
+function sinAcceso(html){ $("sinAccesoTxt").innerHTML = html; ver("pSinAcceso"); }
+
+if(!window.L){ sinAcceso("No cargó la librería del mapa. Revisa la conexión y recarga la página."); }
+else if(DEMO) iniciarDemo();
+else iniciarFirebase().catch(e => { console.warn(e); sinAcceso("No se pudo conectar con Firebase. Revisa la conexión y recarga."); });
+</script>
+</body>
+</html>
