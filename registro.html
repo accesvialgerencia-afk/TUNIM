@@ -508,7 +508,12 @@ async function enviarSolicitud(){
       enviados.add(v.placa);
     }
 
-    // Notificar a ACCESVIAL
+    // Notificar a ACCESVIAL.
+    // 7 dic 2026: las solicitudes YA quedaron guardadas en Firebase. Si el
+    // correo falla (p. ej. cuota mensual de EmailJS agotada, error 426), NO
+    // se muestra como error: la solicitud se ve en el panel admin igual.
+    let correoFallo = false;
+    try{
     await emailjs.send("service_mext8fi","template_5dk2xxk",{
       fecha: new Date().toLocaleDateString("es-CO"),
       placa: placasGrupo.join(", "),
@@ -526,9 +531,13 @@ async function enviarSolicitud(){
         `${"=".repeat(35)}\n` +
         `Aprobar en: accesvialgerencia-afk.github.io/TUNIM/admin.html`
     });
+    }catch(eCorreo){
+      correoFallo = true;
+      console.warn("Solicitud guardada, pero el correo de aviso no salió:", eCorreo);
+    }
 
-    // Confirmar al propietario
-   emailjs.send("service_mext8fi","template_hulqh3l",{
+    // Confirmar al propietario (si el aviso falló, este también fallaría)
+   if(!correoFallo) emailjs.send("service_mext8fi","template_hulqh3l",{
   placa: placasGrupo.join(", "),
   propietario: datosForm.nombres + " " + datosForm.apellidos,
   correo: datosForm.correo
@@ -538,7 +547,10 @@ async function enviarSolicitud(){
       filaResumen(vehiculos.length > 1 ? "Placas" : "Placa", placasGrupo.join(", ")) +
       filaResumen("Propietario", datosForm.nombres+" "+datosForm.apellidos) +
       filaResumen("Correo", datosForm.correo) +
-      filaResumen("Estado", "⏳ Pendiente de aprobación");
+      filaResumen("Estado", "⏳ Pendiente de aprobación") +
+      (correoFallo
+        ? `<div style="margin-top:10px;font-size:0.75rem;line-height:1.5;color:var(--muted)">Tu solicitud quedó registrada. No pudimos enviarte el correo de confirmación en este momento; ACCESVIAL la verá igual en el panel. Si quieres, avísanos al WhatsApp 573143039606.</div>`
+        : "");
 
     activarSeccion("sec-exito");
     actualizarPasos(4);
