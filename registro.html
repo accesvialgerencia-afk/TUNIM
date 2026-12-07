@@ -238,6 +238,10 @@ html,body{width:100%;min-height:100vh;background:var(--bg);color:var(--text);fon
             <input class="f-input" id="reg-modelo" type="text" placeholder="Ej: 2018" autocomplete="off">
           </div>
         </div>
+        <!-- 7 dic 2026: varios vehículos del mismo propietario en una sola solicitud -->
+        <div id="lista-vehiculos" class="f-group" style="display:none"></div>
+        <button type="button" class="btn-secondary" id="btn-agregar-vehiculo" onclick="agregarVehiculo()" style="margin:0 0 14px">+ AGREGAR OTRO VEHÍCULO</button>
+        <div class="f-hint" style="margin:-8px 0 14px">¿Tienes más de un vehículo? Llena los datos del primero, pulsa «Agregar otro vehículo» y repite. Corredor y código son los mismos para todos.</div>
         <div class="f-group">
           <label class="f-label">Corredor de operación *</label>
           <select class="f-select" id="reg-corredor">
@@ -320,6 +324,62 @@ const CODIGOS_VALIDOS = ["TUNIM2026", "AUTOBOY26", "ACCESVIAL", "PILOT2026"];
 
 let datosForm = {};
 
+// ══ VARIOS VEHÍCULOS (7 dic 2026) ══
+// Cada vehículo agregado se guarda aquí; al enviar se crea UNA solicitud
+// por vehículo (el panel admin las aprueba una a una, cada una con su PIN),
+// todas con el mismo grupoRegistro para saber que son del mismo propietario.
+let vehiculos = [];
+let enviados = new Set();   // placas ya guardadas, por si un envío falla a mitad y se reintenta
+const MAX_VEHICULOS = 10;
+const escH = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const normPlaca = s => String(s||"").toUpperCase().replace(/[^A-Z0-9]/g,"");
+
+function leerVehiculoActual(){
+  return {
+    placa:  document.getElementById("reg-placa").value.trim().toUpperCase(),
+    orden:  document.getElementById("reg-orden").value.trim(),
+    marca:  document.getElementById("reg-marca").value.trim(),
+    modelo: document.getElementById("reg-modelo").value.trim()
+  };
+}
+function vehiculoVacio(v){ return !v.placa && !v.orden && !v.marca && !v.modelo; }
+function validarVehiculo(v){
+  let ok = true;
+  if(!v.placa||v.placa.length<5){ mostrarError("err-placa","reg-placa"); ok=false; }else ocultarError("err-placa","reg-placa");
+  if(!v.orden){ mostrarError("err-orden","reg-orden"); ok=false; }else ocultarError("err-orden","reg-orden");
+  if(ok && vehiculos.some(x => normPlaca(x.placa) === normPlaca(v.placa))){
+    mostrarError("err-placa","reg-placa"); toast("Esa placa ya está en la lista","error"); return false;
+  }
+  return ok;
+}
+function limpiarVehiculoActual(){
+  ["reg-placa","reg-orden","reg-marca","reg-modelo"].forEach(id => { document.getElementById(id).value = ""; });
+}
+function agregarVehiculo(){
+  const v = leerVehiculoActual();
+  if(!validarVehiculo(v)){ if(!document.querySelector(".toast.show")) toast("Completa placa y número de orden","error"); return; }
+  if(vehiculos.length >= MAX_VEHICULOS){ toast("Máximo " + MAX_VEHICULOS + " vehículos por solicitud","error"); return; }
+  vehiculos.push(v);
+  limpiarVehiculoActual();
+  pintarVehiculos();
+  toast("Vehículo " + v.placa + " agregado. Llena el siguiente o pulsa Siguiente.");
+  document.getElementById("reg-placa").focus();
+}
+function quitarVehiculo(i){
+  vehiculos.splice(i,1);
+  pintarVehiculos();
+}
+function pintarVehiculos(){
+  const cont = document.getElementById("lista-vehiculos");
+  if(!vehiculos.length){ cont.style.display = "none"; cont.innerHTML = ""; return; }
+  cont.style.display = "block";
+  cont.innerHTML = '<label class="f-label">Vehículos agregados (' + vehiculos.length + ')</label>' +
+    vehiculos.map((v,i) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:10px;margin-bottom:6px;font-size:0.8rem">
+      <span><b style="font-family:'JetBrains Mono',monospace;letter-spacing:1px">${escH(v.placa)}</b> · Orden ${escH(v.orden)}${v.marca?" · "+escH(v.marca)+" "+escH(v.modelo):""}</span>
+      <button type="button" onclick="quitarVehiculo(${i})" style="background:none;border:1px solid var(--border);color:var(--muted);border-radius:8px;padding:6px 10px;cursor:pointer">Quitar</button>
+    </div>`).join("");
+}
+
 // ══ NAVEGACIÓN PASOS ══
 function irPaso1(){
   activarSeccion("sec1");
@@ -351,22 +411,28 @@ function irPaso2(){
 }
 
 function irPaso3(){
-  const placa    = document.getElementById("reg-placa").value.trim();
-  const orden    = document.getElementById("reg-orden").value.trim();
   const corredor = document.getElementById("reg-corredor").value;
   const codigo   = document.getElementById("reg-codigo").value.trim().toUpperCase();
-  const marca    = document.getElementById("reg-marca").value.trim();
-  const modelo   = document.getElementById("reg-modelo").value.trim();
 
+  // Lo que esté escrito en los campos del vehículo cuenta como el último
+  // vehículo de la lista. Si los campos están vacíos y ya hay vehículos
+  // agregados, se sigue con esos.
   let ok = true;
-  if(!placa||placa.length<5){ mostrarError("err-placa","reg-placa"); ok=false; }else ocultarError("err-placa","reg-placa");
-  if(!orden){ mostrarError("err-orden","reg-orden"); ok=false; }else ocultarError("err-orden","reg-orden");
+  const actual = leerVehiculoActual();
+  if(!vehiculoVacio(actual) || !vehiculos.length){
+    if(validarVehiculo(actual)){
+      if(vehiculos.length >= MAX_VEHICULOS){ toast("Máximo " + MAX_VEHICULOS + " vehículos por solicitud","error"); return; }
+      vehiculos.push(actual); limpiarVehiculoActual(); pintarVehiculos();
+    } else ok = false;
+  } else { ocultarError("err-placa","reg-placa"); ocultarError("err-orden","reg-orden"); }
   if(!corredor){ mostrarError("err-corredor","reg-corredor"); ok=false; }else ocultarError("err-corredor","reg-corredor");
   if(!CODIGOS_VALIDOS.includes(codigo)){ mostrarError("err-codigo","reg-codigo"); ok=false; toast("Código de verificación incorrecto","error"); return; }else ocultarError("err-codigo","reg-codigo");
 
   if(!ok){ toast("Completa todos los campos obligatorios","error"); return; }
 
-  datosForm = { ...datosForm, placa, orden, corredor, marca, modelo, codigo };
+  // placa/orden/marca/modelo del primer vehículo se mantienen por compatibilidad
+  const v0 = vehiculos[0];
+  datosForm = { ...datosForm, placa: v0.placa, orden: v0.orden, corredor, marca: v0.marca, modelo: v0.modelo, codigo };
 
   // Mostrar resumen
   document.getElementById("resumen-datos").innerHTML = `
@@ -378,10 +444,8 @@ function irPaso3(){
         ${filaResumen("Correo", datosForm.correo)}
         ${filaResumen("Teléfono", datosForm.telefono)}
         ${filaResumen("Empresa", datosForm.empresa)}
-        ${filaResumen("Placa", datosForm.placa)}
-        ${filaResumen("N° Orden", datosForm.orden)}
+        ${vehiculos.map((v,i) => filaResumen(vehiculos.length>1 ? "Vehículo " + (i+1) : "Placa", v.placa + " · Orden " + v.orden + (v.marca ? " · " + v.marca + " " + v.modelo : ""))).join("")}
         ${filaResumen("Corredor", datosForm.corredor)}
-        ${datosForm.marca?filaResumen("Vehículo", datosForm.marca+" "+datosForm.modelo):""}
       </div>
     </div>`;
 
@@ -392,7 +456,7 @@ function irPaso3(){
 function filaResumen(lbl, val){
   return `<div style="display:flex;justify-content:space-between;padding:5px 0;border-bottom:1px solid var(--border);font-size:0.78rem">
     <span style="color:var(--muted)">${lbl}</span>
-    <span style="color:var(--text);font-weight:600;font-family:'JetBrains Mono',monospace;font-size:0.72rem">${val||"—"}</span>
+    <span style="color:var(--text);font-weight:600;font-family:'JetBrains Mono',monospace;font-size:0.72rem;text-align:right">${escH(val)||"—"}</span>
   </div>`;
 }
 
@@ -414,31 +478,40 @@ async function enviarSolicitud(){
 
     const {db, collection, addDoc, serverTimestamp} = window._fb;
 
-    // Guardar en Firebase
-    await addDoc(collection(db, "solicitudes_tunim"), {
-      nombres:    datosForm.nombres + " " + datosForm.apellidos,
-      cedula:     datosForm.cedula,
-      correo:     datosForm.correo,
-      telefono:   datosForm.telefono,
-      empresa:    datosForm.empresa,
-      placa:      datosForm.placa,
-      orden:      datosForm.orden,
-      corredor:   datosForm.corredor,
-      marca:      datosForm.marca||"",
-      modelo:     datosForm.modelo||"",
-      estado:     "pendiente",
-      planTunim:  "prueba",
-      esPrueba:   true,
-      totalPasajeros: 0,
-      totalRecaudo:   0,
-      diasUsando:     0,
-      fechaSolicitud: serverTimestamp()
-    });
+    // Guardar en Firebase: UNA solicitud por vehículo, mismo grupoRegistro.
+    // Si falla a mitad, al reintentar se saltan las placas ya guardadas.
+    if(!datosForm.grupoRegistro) datosForm.grupoRegistro = "REG-" + Date.now().toString(36).toUpperCase() + "-" + Math.random().toString(36).slice(2,6).toUpperCase();
+    const placasGrupo = vehiculos.map(v => v.placa);
+    for(const v of vehiculos){
+      if(enviados.has(v.placa)) continue;
+      await addDoc(collection(db, "solicitudes_tunim"), {
+        nombres:    datosForm.nombres + " " + datosForm.apellidos,
+        cedula:     datosForm.cedula,
+        correo:     datosForm.correo,
+        telefono:   datosForm.telefono,
+        empresa:    datosForm.empresa,
+        placa:      v.placa,
+        orden:      v.orden,
+        corredor:   datosForm.corredor,
+        marca:      v.marca||"",
+        modelo:     v.modelo||"",
+        estado:     "pendiente",
+        planTunim:  "prueba",
+        esPrueba:   true,
+        totalPasajeros: 0,
+        totalRecaudo:   0,
+        diasUsando:     0,
+        grupoRegistro:  datosForm.grupoRegistro,
+        placasGrupo:    placasGrupo,
+        fechaSolicitud: serverTimestamp()
+      });
+      enviados.add(v.placa);
+    }
 
     // Notificar a ACCESVIAL
     await emailjs.send("service_mext8fi","template_5dk2xxk",{
       fecha: new Date().toLocaleDateString("es-CO"),
-      placa: datosForm.placa,
+      placa: placasGrupo.join(", "),
       reporte:
         `NUEVA SOLICITUD TUNIM\n` +
         `${"=".repeat(35)}\n` +
@@ -447,8 +520,8 @@ async function enviarSolicitud(){
         `Correo: ${datosForm.correo}\n` +
         `Teléfono: ${datosForm.telefono}\n` +
         `Empresa: ${datosForm.empresa}\n` +
-        `Placa: ${datosForm.placa}\n` +
-        `N° Orden: ${datosForm.orden}\n` +
+        (vehiculos.length > 1 ? `Vehículos (${vehiculos.length}, aprobar cada uno):\n` : ``) +
+        vehiculos.map(v => `Placa: ${v.placa} · N° Orden: ${v.orden}`).join("\n") + `\n` +
         `Corredor: ${datosForm.corredor}\n` +
         `${"=".repeat(35)}\n` +
         `Aprobar en: accesvialgerencia-afk.github.io/TUNIM/admin.html`
@@ -456,13 +529,13 @@ async function enviarSolicitud(){
 
     // Confirmar al propietario
    emailjs.send("service_mext8fi","template_hulqh3l",{
-  placa: datosForm.placa,
+  placa: placasGrupo.join(", "),
   propietario: datosForm.nombres + " " + datosForm.apellidos,
   correo: datosForm.correo
 }).catch(()=>{}); 
     // Mostrar éxito
     document.getElementById("exito-resumen").innerHTML =
-      filaResumen("Placa", datosForm.placa) +
+      filaResumen(vehiculos.length > 1 ? "Placas" : "Placa", placasGrupo.join(", ")) +
       filaResumen("Propietario", datosForm.nombres+" "+datosForm.apellidos) +
       filaResumen("Correo", datosForm.correo) +
       filaResumen("Estado", "⏳ Pendiente de aprobación");
