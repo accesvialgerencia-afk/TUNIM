@@ -782,6 +782,37 @@ function diasRestantes(fechaVenc){
   return Math.max(0, Math.ceil(diff/(1000*60*60*24)));
 }
 
+// ── 7 dic 2026 (PRUEBA): un solo PIN por propietario ──
+// Busca en las solicitudes ya aprobadas (guardadas en Firebase) del mismo
+// correo el PIN que ya tiene. Si tiene varios (propietarios antiguos), usa
+// el de la PRIMERA aprobación: así nunca se pierde el PIN inicial.
+// Devuelve null si el propietario no tiene ningún vehículo aprobado.
+function pinExistentePropietario(correo, idActual){
+  const c = String(correo||"").trim().toLowerCase();
+  if(!c) return null;
+  const fechaMs = f => f && f.toDate ? f.toDate().getTime() : (f ? new Date(f).getTime() || 0 : 0);
+  const previos = todosVehiculos
+    .filter(x => x.id !== idActual
+      && String(x.correo||"").trim().toLowerCase() === c
+      && /^[0-9]{4,6}$/.test(String(x.pinPropietario||"")))
+    .sort((a, b) => fechaMs(a.fechaAprobacion) - fechaMs(b.fechaAprobacion));
+  return previos.length ? { pin: String(previos[0].pinPropietario), placa: previos[0].placa || "" } : null;
+}
+
+// ── 7 dic 2026: propietario con varios vehículos ──
+// Cuenta las solicitudes con el mismo correo (sirve también para las
+// antiguas, que no traen grupoRegistro). Solo muestra información.
+function lineaGrupoPropietario(v){
+  const correo = String(v.correo||"").trim().toLowerCase();
+  if(!correo) return "";
+  const placas = [...new Set(todosVehiculos
+    .filter(x => String(x.correo||"").trim().toLowerCase() === correo)
+    .map(x => x.placa).filter(Boolean))];
+  if(placas.length < 2) return "";
+  const e = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  return `<div class="vc-info" style="color:var(--text)">🚌 Mismo propietario: ${placas.length} vehículos (${placas.map(e).join(", ")})</div>`;
+}
+
 function renderVehiculoCard(v, botones=""){
   const dias = diasRestantes(v.fechaVencimiento);
   const pct = Math.min(100, Math.round((30-dias)/30*100));
@@ -796,6 +827,7 @@ function renderVehiculoCard(v, botones=""){
       <div class="vc-info">CC: ${v.cedula||"—"} · Orden: ${v.orden||"—"}</div>
       <div class="vc-info">${v.correo||"—"} · ${v.telefono||"—"}</div>
       <div class="vc-empresa">${v.empresa||"—"}</div>
+      ${lineaGrupoPropietario(v)}
       ${dias > 0 ? `
         <div class="vc-dias ${diasClass}">⏳ ${dias} días restantes de prueba</div>
         <div class="dias-bar"><div class="dias-fill" style="width:${pct}%;background:${fillColor}"></div></div>
@@ -834,8 +866,51 @@ function renderActivos(lista){
   cont.innerHTML = lista.map(v => renderVehiculoCard(v,
     `<button class="btn-aprobar" onclick="editarVehiculo('${v.id}')">✏️ EDITAR</button>
      <button class="btn-suspender" onclick="suspenderVehiculo('${v.id}','${v.placa}')">⏸ SUSPENDER</button>
-     <button class="btn-renovar" onclick="renovarVehiculo('${v.id}','${v.placa}','${v.correo}','${v.nombres}')">🔄 RENOVAR 30D</button>`
+     <button class="btn-renovar" onclick="renovarVehiculo('${v.id}','${v.placa}','${v.correo}','${v.nombres}')">🔄 RENOVAR 30D</button>
+     <button class="btn-renovar" onclick="reenviarPIN('${v.id}')">✉ REENVIAR PIN</button>`
   )).join("");
+}
+
+// ── 7 dic 2026: recuperar PIN olvidado ──
+// El PIN se envía SOLO al correo registrado del propietario. Nunca se
+// muestra ni se dicta a quien lo pide por WhatsApp o teléfono.
+async function reenviarPIN(id){
+  const v = todosVehiculos.find(x => x.id === id);
+  if(!v){ toast("No se encontró la solicitud","error"); return; }
+  let pin = String(v.pinPropietario||"");
+  try{
+    if(!/^[0-9]{4,6}$/.test(pin)){
+      const {db, doc, getDoc} = window._fb;
+      const sv = await getDoc(doc(db,"vehiculos",v.placa));
+      pin = sv.exists() ? String(sv.data().pinPropietario||"") : "";
+    }
+  }catch(e){ console.warn(e); }
+  if(!/^[0-9]{4,6}$/.test(pin)){ toast("Este vehículo no tiene PIN guardado en Firebase","error"); return; }
+  const correo = String(v.correo||"").trim();
+  if(!correo.includes("@")){ toast("El vehículo no tiene correo registrado","error"); return; }
+  if(!confirm("¿Enviar el PIN del vehículo "+v.placa+" al correo registrado?\n\n"+correo+"\n\nSolo llegará a ese correo.")) return;
+  const msg = [
+    "Estimado/a " + (v.nombres||"propietario") + ",",
+    "",
+    "Usted (o alguien en su nombre) pidio recuperar el PIN de TUNIM.",
+    "Vehiculo: " + v.placa,
+    "Su PIN de propietario es: " + pin,
+    "",
+    "Si usted no lo pidio, avise a ACCESVIAL por WhatsApp: 573143039606",
+    "",
+    "ATENTAMENTE,",
+    "ACCESVIAL - TUNIM 2026"
+  ].join("\n");
+  try{
+    await emailjs.send("service_7k8ve4a","template_5dk2xxk",{
+      fecha: new Date().toLocaleDateString("es-CO"), placa: v.placa, reporte: msg, to_email: correo
+    });
+    toast("PIN enviado a " + correo,"");
+    const {db, collection, addDoc, serverTimestamp} = window._fb;
+    addDoc(collection(db,"auditoria_seguridad"),{
+      evento: "PIN_REENVIADO", detalle: "Placa:" + v.placa, ts: new Date().toISOString(), registradoEn: serverTimestamp()
+    }).catch(()=>{});
+  }catch(e){ console.warn(e); toast("No se pudo enviar el correo. Intenta de nuevo","error"); }
 }
 
 function renderVencidos(lista){
@@ -843,6 +918,7 @@ function renderVencidos(lista){
   if(!lista.length){ cont.innerHTML='<div class="empty-state">Sin vehículos vencidos</div>'; return; }
   cont.innerHTML = lista.map(v => renderVehiculoCard(v,
     `<button class="btn-renovar" onclick="renovarVehiculo('${v.id}','${v.placa}','${v.correo}','${v.nombres}')">🔄 RENOVAR 30D</button>
+     <button class="btn-renovar" onclick="reenviarPIN('${v.id}')">✉ REENVIAR PIN</button>
      <button class="btn-rechazar" onclick="eliminarVehiculo('${v.id}','${v.placa}')">🗑 ELIMINAR</button>`
   )).join("");
 }
@@ -880,11 +956,35 @@ function renderDashboard(activos, hoy){
 
 // ══ ACCIONES ══
 function generarPIN(){
-  // ── AJUSTADO (30 ago 2026) — PIN numérico de 4 dígitos ──
+  // ── AJUSTADO (30 ago 2026) — PIN numérico (en 7 dic 2026 pasa a 6 dígitos) ──
   // Antes: 6 caracteres alfanuméricos, difícil de escribir en teclado
   // numérico del portal del propietario. Ahora: 4 dígitos, consistente
   // con el campo de acceso en propietario.html y reportes.html.
-  return String(Math.floor(1000 + Math.random()*9000));
+  // ── AJUSTADO (7 dic 2026) — generador SEGURO de 6 dígitos ──
+  // Antes: Math.random() (pensado para juegos, no para seguridad), 4 dígitos.
+  // Ahora: crypto.getRandomValues(), el generador seguro del navegador,
+  // sin sesgo (se descartan valores fuera de rango), 6 dígitos (100000 a
+  // 999999: 900.000 opciones en vez de 9.000) y sin PIN débiles.
+  // Los PIN de 4 dígitos ya entregados SIGUEN SIENDO VÁLIDOS: reportes.html
+  // y conductor.html comparan el texto completo y aceptan hasta 6 dígitos.
+  const limite = Math.floor(4294967296 / 900000) * 900000;
+  const buf = new Uint32Array(1);
+  for(let intento = 0; intento < 1000; intento++){
+    crypto.getRandomValues(buf);
+    if(buf[0] >= limite) continue;
+    const pin = String(100000 + (buf[0] % 900000));
+    if(!pinDebil(pin)) return pin;
+  }
+  return String(100000 + (buf[0] % 900000)); // nunca debería llegar aquí
+}
+// PIN fáciles de adivinar: escaleras (123456, 654321) o un bloque de
+// 1, 2 o 3 dígitos repetido (111111, 121212, 123123).
+function pinDebil(pin){
+  const d = pin.split("").map(Number);
+  if(d.every((x, i) => i === 0 || x === d[i - 1] + 1)) return true;
+  if(d.every((x, i) => i === 0 || x === d[i - 1] - 1)) return true;
+  for(const n of [1, 2, 3]){ if(pin === pin.slice(0, n).repeat(pin.length / n)) return true; }
+  return false;
 }
 
 // ── PROTECCIÓN CONTRA DUPLICACIÓN DE EMPRESAS (20 sep 2026) ──
@@ -926,9 +1026,13 @@ async function aprobarVehiculo(id, placa, correo, nombres){
   const solicitud = (window._solicitudesPendientesCache||{})[id] || {};
   const tieneConductor = !!(solicitud.conductorNombres && solicitud.conductorCedula);
 
-  const mensajeConfirm = tieneConductor
+  const pinPrevio = pinExistentePropietario(correo, id);
+  const avisoPin = pinPrevio
+    ? "\n\nEste propietario ya tiene PIN (vehículo "+pinPrevio.placa+"). Se usará el MISMO PIN."
+    : "\n\nSe generará un PIN nuevo para este propietario.";
+  const mensajeConfirm = (tieneConductor
     ? "¿Aprobar el vehículo "+placa+" de "+nombres+"?\n\nSe activarán 30 días de prueba gratuita.\nTambién se registrará como conductor a: "+solicitud.conductorNombres+" (CC: "+solicitud.conductorCedula+")"
-    : "¿Aprobar el vehículo "+placa+" de "+nombres+"?\nSe activarán 30 días de prueba gratuita.";
+    : "¿Aprobar el vehículo "+placa+" de "+nombres+"?\nSe activarán 30 días de prueba gratuita.") + avisoPin;
 
   if(!confirm(mensajeConfirm)) return;
 
@@ -964,7 +1068,7 @@ async function aprobarVehiculo(id, placa, correo, nombres){
   if(empresaIdFinal === null) return; // el usuario canceló la aprobación
 
   // Generar PIN único para el propietario
-  const pin = generarPIN();
+  const pin = pinPrevio ? pinPrevio.pin : generarPIN();
 
   await updateDoc(doc(db,"solicitudes_tunim",id),{
     estado:           "activo",
@@ -1035,7 +1139,7 @@ async function aprobarVehiculo(id, placa, correo, nombres){
     "Tiene 30 dias de prueba gratuita a partir de hoy.",
     "",
     "Su PIN de propietario es: " + pin,
-    "(Guardelo en un lugar seguro)",
+    pinPrevio ? "(Es el mismo PIN de sus otros vehiculos en TUNIM)" : "(Guardelo en un lugar seguro)",
     "",
     "Acceda a TUNIM en:",
     "https://accesvialgerencia-afk.github.io/TUNIM/",
@@ -1046,9 +1150,14 @@ async function aprobarVehiculo(id, placa, correo, nombres){
   emailjs.send("service_7k8ve4a","template_5dk2xxk",{
     fecha: new Date().toLocaleDateString("es-CO"),
     placa: placa,
-    reporte: msgCorreo
-  }).catch(()=>{});
-  toast("Vehiculo aprobado — PIN: " + pin + " — correo enviado","");
+    reporte: msgCorreo,
+    // 7 dic 2026: igual que index.html, el correo va al propietario registrado
+    to_email: correo || "accesvialgerencia@gmail.com"
+  }).catch(e=>{ console.warn("Correo de aprobación no enviado:", e); toast("⚠ El correo no salió. Usa REENVIAR PIN","error"); });
+  toast("Vehiculo aprobado — PIN: " + pin + (pinPrevio ? " (mismo PIN del propietario)" : "") + " — correo enviado","");
+  // 7 dic 2026: el acceso al portal se da a mano (las reglas no dejan
+  // escribir en /usuarios desde ninguna app, a propósito).
+  setTimeout(()=>toast("Recuerda: en Firebase, agrega " + placa + " al campo placas de usuarios/" + String(correo||"").toLowerCase(),""), 3500);
   cargarVehiculos();
 }
 
