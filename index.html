@@ -1637,6 +1637,7 @@ let geocercasOperativasActivas = new Set();
 let gpsActivo = false;
 let watchId = null;
 let posicionActual = null;
+let posicionActualMs = 0; // hora (Date.now) de la última posición GPS válida
 let geocercasActivas = new Set();
 let pasajerosABordo = []; // lista de pasajeros con tarifa y geocerca destino
 
@@ -1674,6 +1675,7 @@ function iniciarGPS(){
         lng: pos.coords.longitude,
         precision: pos.coords.accuracy
       };
+      posicionActualMs = Date.now();
       verificarGeocercas(posicionActual);
     },
     (err) => {
@@ -2709,6 +2711,11 @@ async function guardarPasajeroFirebase(reg){
       viaje: reg.viaje,
       hora: reg.hora,
       numPasajero: reg.num,
+      // ── 8 dic 2026 — ubicación, sentido y tarifa por revisar ──
+      lat: (typeof reg.lat==="number") ? reg.lat : null,
+      lng: (typeof reg.lng==="number") ? reg.lng : null,
+      sentido: reg.sentido || "",
+      tarifaPorRevisar: reg.tarifaPorRevisar || null,
       // ── SPRINT 3 (1 sep 2026) — Productividad por conductor ──
       // Antes solo se guardaba la placa; sin la cédula del conductor
       // era imposible saber quién produjo cada pasajero cuando varios
@@ -4049,6 +4056,36 @@ function toggleGPS(){
   }
 }
 
+// ══════════════════════════════════════════════════════════════
+// AVISO DE TARIFA FUERA DE ZONA — VUELTA (8 dic 2026)
+// Prueba en ruta real: se marcaron pasajeros de $2.300 en Portal
+// Américas (vuelta Funza → Soacha). Confirmado por el conductor: desde
+// ahí la tarifa correcta es $3.700. Antes TUNIM no lo detectaba.
+// Regla: en VUELTA, $2.300 y $3.300 solo valen desde la Av. Villavicencio
+// / 1a de Mayo (G3) hacia Soacha. Si el bus va claramente al norte de G3
+// (Bogotá adentro), se AVISA — no se bloquea, porque el GPS puede fallar.
+// Umbrales conservadores para evitar falsas alarmas:
+//   · solo con GPS reciente (< 60 s) y preciso (< 100 m)
+//   · margen de ~450 m al norte de G3
+// Se puede apagar con configTurno.avisoTarifaZona === false (Firestore).
+// ══════════════════════════════════════════════════════════════
+const AVISO_TARIFA_ZONA_MARGEN_LAT = 0.004; // ≈ 450 m
+function revisarTarifaZona(precio){
+  try{
+    if(configTurno && configTurno.avisoTarifaZona === false) return null;
+    if(direccionRuta !== "vuelta") return null;
+    if(precio !== 2300 && precio !== 3300) return null;
+    if(!posicionActual || Date.now()-posicionActualMs > 60000) return null;
+    if(posicionActual.precision > 100) return null;
+    const g3 = GEOCERCAS.find(g => g.codigo === "G3");
+    if(!g3) return null;
+    if(posicionActual.lat > g3.lat + AVISO_TARIFA_ZONA_MARGEN_LAT){
+      return { sugerida: 3700, lat: posicionActual.lat, lng: posicionActual.lng };
+    }
+  }catch(e){}
+  return null;
+}
+
 function registrar(idx){
   // P0-08: Rate limiting — evitar registros duplicados por toque rápido
   if(!rateLimitOk()){
@@ -4060,6 +4097,14 @@ function registrar(idx){
   const totalHoy=estado.historial.length+1;
   const reg={idx,nombre:ruta.nombre,precio:ruta.precio,viaje:viajeActual,
     hora:formatHoraCol(ahora),num:totalHoy};
+  // Ubicación y sentido al momento de marcar (para revisar después)
+  if(posicionActual && Date.now()-posicionActualMs < 60000){
+    reg.lat = Math.round(posicionActual.lat*1e5)/1e5;
+    reg.lng = Math.round(posicionActual.lng*1e5)/1e5;
+  }
+  reg.sentido = direccionRuta;
+  const fueraZona = revisarTarifaZona(ruta.precio);
+  if(fueraZona) reg.tarifaPorRevisar = fueraZona.sugerida;
 
   // P0-05: Validar integridad del registro antes de guardar
   if(!validarPasajero(reg)){
@@ -4088,7 +4133,14 @@ function registrar(idx){
   // La confirmación visual (resaltado verde) + la voz de precio ya
   // son suficiente señal de que el registro fue exitoso.
   // sonarAlarmaConFiltro("soft"); ← eliminado intencionalmente
-  vozPagoRegistrado(ruta.precio);
+  if(fueraZona){
+    // Aviso corto (< 5 s) en vez de la voz normal de pago
+    hablar("Revise tarifa. Desde aquí corresponde tres mil setecientos.", 1.0, 1.05);
+    mostrarToast("⚠️ $"+ruta.precio.toLocaleString("es-CO")+" fuera de zona — corresponde $3.700","alerta");
+    auditLog("TARIFA_FUERA_ZONA","Precio:"+ruta.precio+" sugerida:3700 lat:"+fueraZona.lat+" lng:"+fueraZona.lng,"warn");
+  } else {
+    vozPagoRegistrado(ruta.precio);
+  }
   actualizarUI();
   guardarPasajeroFirebase(reg);
   // ── PERSISTENCIA ROBUSTA: R1 — guardar estado completo por cada pasajero ──
