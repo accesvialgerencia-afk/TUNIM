@@ -2000,7 +2000,11 @@ const VOZ_GEO = {
   "G6_ida":    "Peaje Calle trece. Verifiquen tiquetes de siete u ocho mil.",
   "G7_ida":    "Funza y Mosquera. Destino final. Gracias por viajar.",
   "G8_ida":    "Zona Planadas. Tarifa única tres mil cuatrocientos.",
-  "G9_ida":    "Calle trece con Cali. Tiquetes de seis mil doscientos, su parada.",
+  // ── CORRECCIÓN (8 dic 2026) — confirmado en ruta real a las 9:49 ──
+  // En sentido Soacha → Funza la Calle 13 con Cali es el ORIGEN de la
+  // tarifa $6.200 hacia Mosquera y Funza; nadie de $6.200 se baja aquí.
+  // "su parada" solo aplica en vuelta (G9_vuelta, sin cambios).
+  "G9_ida":    "Calle trece con Cali. Origen tiquetes de seis mil doscientos, hacia Mosquera y Funza.",
   "G10_ida":   "Portal Dorado. Destino final ruta Planadas.",
   // ── SENTIDO VUELTA — Funza → Soacha ──
   "G7_vuelta": "Salida desde Funza hacia Bogotá y Soacha.",
