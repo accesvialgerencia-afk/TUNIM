@@ -2026,6 +2026,8 @@ const PRECISION_MAX_PUNTO_REF = 80;  // no avisar con GPS impreciso
 const PUNTOS_REFERENCIA = [
   // sentidos: "ida", "vuelta" o ambos. lat/lng = punto de PRE-AVISO de ese sentido.
   // Mientras lat sea null, el punto no suena (pendiente de coordenadas reales).
+  // Coordenadas del 9 dic 2026: registro de diagnóstico del 8 dic (viajes 8:36, 11:08,
+  // 13:15 y 15:50) cruzado con las horas dictadas. Verificar en ruta y ajustar.
   { id:"clinica_vivante",  nombre:"Clínica Vivante",
     voz:{ vuelta:"Próxima parada, Clínica Vivante." },
     pre:{ vuelta:{lat:null,lng:null} }, nota:"Solo entrando a Ciudad Verde" },
@@ -2035,39 +2037,46 @@ const PUNTOS_REFERENCIA = [
   { id:"terreros_ventura", nombre:"Puente de Terreros / CC Ventura",
     voz:{ ida:"Próxima parada, Terreros, Centro Comercial Ventura.",
           vuelta:"Próxima parada, Terreros, Centro Comercial Ventura." },
-    pre:{ ida:{lat:null,lng:null}, vuelta:{lat:null,lng:null} } },
+    pre:{ ida:{lat:4.591039,lng:-74.204459}, vuelta:{lat:4.589937,lng:-74.197966} } },
+    // coordenadas 9 dic 2026 · confianza media: parada vista en el viaje de las 13:15 (13:38)
   { id:"terminal_sur",     nombre:"Terminal del Sur",
     voz:{ ida:"Próxima parada, Terminal del Sur.", vuelta:"Próxima parada, Terminal del Sur." },
-    pre:{ ida:{lat:null,lng:null}, vuelta:{lat:null,lng:null} } },
+    pre:{ ida:{lat:4.596814,lng:-74.178933}, vuelta:{lat:4.596116,lng:-74.171170} } },
+    // coordenadas 9 dic 2026 · confianza alta: GPS a la hora dictada (9:08)
   { id:"portal_americas",  nombre:"Portal Américas",
     voz:{ ida:"Próxima parada, Portal Américas.", vuelta:"Próxima parada, Portal Américas." },
-    pre:{ ida:{lat:null,lng:null}, vuelta:{lat:null,lng:null} } },
+    pre:{ ida:{lat:4.623314,lng:-74.167284}, vuelta:{lat:4.626159,lng:-74.169499} } },
+    // coordenadas 9 dic 2026 · confianza alta: GPS a la hora dictada (9:30)
   { id:"biblioteca_tintal",nombre:"Biblioteca El Tintal",
     voz:{ ida:"Próxima parada, Biblioteca El Tintal.", vuelta:"Próxima parada, Biblioteca El Tintal." },
-    pre:{ ida:{lat:null,lng:null}, vuelta:{lat:null,lng:null} } },
+    pre:{ ida:{lat:4.642113,lng:-74.154551}, vuelta:{lat:4.644723,lng:-74.152002} } },
+    // coordenadas 9 dic 2026 · confianza media: GPS 1 min después de la hora dictada
   { id:"exito_fontibon",   nombre:"Éxito Fontibón",
-    voz:{ ida:"Próxima parada, Éxito Fontibón.", vuelta:"Próxima parada, Éxito Fontibón." },
-    pre:{ ida:{lat:null,lng:null}, vuelta:{lat:null,lng:null} } },
-  { id:"zona_franca",      nombre:"Zona Franca Fontibón",
-    // En vuelta ya existe el aviso del pasillo: no se agrega otro para no chocar.
-    voz:{ ida:"Próxima parada, Zona Franca." },
-    pre:{ ida:{lat:null,lng:null} } },
+    voz:{ ida:"Próxima parada, Éxito Fontibón y Zona Franca." },
+    // En vuelta no se agrega: a 400 m está el aviso del pasillo de Zona Franca.
+    pre:{ ida:{lat:4.669223,lng:-74.151390} } },
+    // coordenadas 9 dic 2026 · confianza alta: GPS 9:54; Zona Franca queda a 70 m, se unen
   { id:"cummins",          nombre:"Cummins, Variante Mosquera",
     voz:{ ida:"Próxima parada, Cummins.", vuelta:"Próxima parada, Cummins." },
-    pre:{ ida:{lat:null,lng:null}, vuelta:{lat:null,lng:null} } },
+    pre:{ ida:{lat:4.698237,lng:-74.198735}, vuelta:{lat:null,lng:null} } },
+    // coordenadas 9 dic 2026 · confianza baja: estimada por tiempo (viaje 13:15); vuelta sin dato
   { id:"sena_mosquera",    nombre:"SENA Mosquera",
     voz:{ ida:"Próxima parada, SENA Mosquera.", vuelta:"Próxima parada, SENA Mosquera." },
-    pre:{ ida:{lat:null,lng:null}, vuelta:{lat:null,lng:null} } },
+    pre:{ ida:{lat:4.697373,lng:-74.211264}, vuelta:{lat:4.698263,lng:-74.220450} } },
+    // coordenadas 9 dic 2026 · confianza media: punto SENA del trazado validado; pre-aviso ida estimado
   { id:"glorieta_purina",  nombre:"Glorieta de Mosquera / Purina",
     // 10:10 Harinas El Lobo y 10:11 glorieta quedan a 1 minuto: un solo aviso.
     voz:{ ida:"Próxima parada, glorieta de Mosquera, Purina.", vuelta:"Próxima parada, glorieta de Mosquera, Purina." },
-    pre:{ ida:{lat:null,lng:null}, vuelta:{lat:null,lng:null} } },
+    pre:{ ida:{lat:null,lng:null}, vuelta:{lat:4.707566,lng:-74.218591} } },
+    // coordenadas 9 dic 2026 · confianza media en vuelta; ida SIN DATO (hueco GPS)
   { id:"colanta",          nombre:"Colanta",
     voz:{ ida:"Próxima parada, Colanta.", vuelta:"Próxima parada, Colanta." },
-    pre:{ ida:{lat:null,lng:null}, vuelta:{lat:null,lng:null} } },
+    pre:{ ida:{lat:4.707012,lng:-74.219199}, vuelta:{lat:4.710826,lng:-74.213430} } },
+    // coordenadas 9 dic 2026 · confianza media: interpolada entre 10:14 y 10:17
   { id:"puente_colsubsidio",nombre:"Puente de Colsubsidio",
     voz:{ ida:"Próxima parada, puente de Colsubsidio.", vuelta:"Próxima parada, puente de Colsubsidio." },
-    pre:{ ida:{lat:null,lng:null}, vuelta:{lat:null,lng:null} } },
+    pre:{ ida:{lat:4.713167,lng:-74.209559}, vuelta:{lat:4.715104,lng:-74.206556} } },
+    // coordenadas 9 dic 2026 · confianza alta: GPS a la hora dictada (10:18)
 ];
 
 function verificarPuntosReferencia(pos){
