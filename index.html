@@ -1667,6 +1667,7 @@ function iniciarGPS(){
   }
   mostrarToast("📍 GPS activado — monitoreando ruta","");
   gpsActivo = true;
+  try{ pedirPantallaActiva(); }catch(e){}
 
   watchId = navigator.geolocation.watchPosition(
     (pos) => {
@@ -1703,6 +1704,7 @@ function detenerGPS(){
     navigator.geolocation.clearWatch(watchId);
     watchId = null;
     gpsActivo = false;
+    try{ soltarPantallaActiva(); }catch(e){}
     mostrarToast("📍 GPS desactivado","warn");
   }
 }
@@ -1756,6 +1758,9 @@ function verificarGeocercas(pos){
       geocercasActivas.delete(geo.codigo);
     }
   });
+
+  // ── Puntos de referencia con voz (9 dic 2026) — con interruptor ──
+  try{ verificarPuntosReferencia(pos); }catch(e){}
 }
 
 // Acciones al entrar a una geocerca
@@ -1991,6 +1996,139 @@ async function guardarRecorridoOperativoFirebase(duracion){
   }catch(e){ console.warn("Error guardando recorrido:", e); }
 }
 
+// ══════════════════════════════════════════════════════════════
+// PUNTOS DE REFERENCIA CON VOZ — «Próxima parada» (9 dic 2026)
+// Origen: recorrido real del 8 dic 2026 (Ciudad Verde → INPEC y vuelta),
+// dictado por el conductor. Objetivo: que el pasajero no se pase de su
+// destino cuando el conductor o el pasajero se distraen.
+//
+// Reglas de seguridad de esta función (no rompe lo existente):
+//   · Interruptor: config_comision/{empresa}.puntosReferenciaVozActivo = true
+//     (apagado por defecto: si no existe el campo, no suena nada).
+//   · Un punto sin coordenadas (lat:null) se ignora. Las coordenadas se
+//     sacan del archivo de diagnóstico del celular, ~45 s ANTES de la
+//     parada, para que el aviso llegue a tiempo.
+//   · Cada punto suena UNA vez por viaje y solo en su sentido geográfico
+//     (ida = Soacha → Funza, vuelta = Funza → Soacha), igual que VOZ_GEO.
+//   · Frases cortas (< 5 s) para que la música baje y no se pause.
+//   · Si una geocerca de tarifa acaba de hablar, espera unos segundos.
+//   · No toca tarifas, conteos, registro de pasajeros ni cierre de turno.
+//   · No duplica lo que ya existe: G3 (Av. Primera de Mayo), G9 (Calle 13
+//     con Cali), G6 (peaje), aviso del pasillo en Zona Franca (vuelta)
+//     y la llegada a INPEC siguen como están.
+// ══════════════════════════════════════════════════════════════
+var INTERRUPTORES_VOZ = { puntosReferencia:false, avisoTarifaZona:false, pantallaActiva:false };
+var ultimaVozGeocercaMs = 0;
+var puntosRefAnunciados = new Set();
+const RADIO_PUNTO_REFERENCIA = 150;  // metros alrededor del punto de pre-aviso
+const PRECISION_MAX_PUNTO_REF = 80;  // no avisar con GPS impreciso
+
+const PUNTOS_REFERENCIA = [
+  // sentidos: "ida", "vuelta" o ambos. lat/lng = punto de PRE-AVISO de ese sentido.
+  // Mientras lat sea null, el punto no suena (pendiente de coordenadas reales).
+  { id:"clinica_vivante",  nombre:"Clínica Vivante",
+    voz:{ vuelta:"Próxima parada, Clínica Vivante." },
+    pre:{ vuelta:{lat:null,lng:null} }, nota:"Solo entrando a Ciudad Verde" },
+  { id:"cc_miraflores",    nombre:"CC Miraflores",
+    voz:{ vuelta:"Próxima parada, Centro Comercial Miraflores." },
+    pre:{ vuelta:{lat:null,lng:null} }, nota:"Solo entrando a Ciudad Verde" },
+  { id:"terreros_ventura", nombre:"Puente de Terreros / CC Ventura",
+    voz:{ ida:"Próxima parada, Terreros, Centro Comercial Ventura.",
+          vuelta:"Próxima parada, Terreros, Centro Comercial Ventura." },
+    pre:{ ida:{lat:null,lng:null}, vuelta:{lat:null,lng:null} } },
+  { id:"terminal_sur",     nombre:"Terminal del Sur",
+    voz:{ ida:"Próxima parada, Terminal del Sur.", vuelta:"Próxima parada, Terminal del Sur." },
+    pre:{ ida:{lat:null,lng:null}, vuelta:{lat:null,lng:null} } },
+  { id:"portal_americas",  nombre:"Portal Américas",
+    voz:{ ida:"Próxima parada, Portal Américas.", vuelta:"Próxima parada, Portal Américas." },
+    pre:{ ida:{lat:null,lng:null}, vuelta:{lat:null,lng:null} } },
+  { id:"biblioteca_tintal",nombre:"Biblioteca El Tintal",
+    voz:{ ida:"Próxima parada, Biblioteca El Tintal.", vuelta:"Próxima parada, Biblioteca El Tintal." },
+    pre:{ ida:{lat:null,lng:null}, vuelta:{lat:null,lng:null} } },
+  { id:"exito_fontibon",   nombre:"Éxito Fontibón",
+    voz:{ ida:"Próxima parada, Éxito Fontibón.", vuelta:"Próxima parada, Éxito Fontibón." },
+    pre:{ ida:{lat:null,lng:null}, vuelta:{lat:null,lng:null} } },
+  { id:"zona_franca",      nombre:"Zona Franca Fontibón",
+    // En vuelta ya existe el aviso del pasillo: no se agrega otro para no chocar.
+    voz:{ ida:"Próxima parada, Zona Franca." },
+    pre:{ ida:{lat:null,lng:null} } },
+  { id:"cummins",          nombre:"Cummins, Variante Mosquera",
+    voz:{ ida:"Próxima parada, Cummins.", vuelta:"Próxima parada, Cummins." },
+    pre:{ ida:{lat:null,lng:null}, vuelta:{lat:null,lng:null} } },
+  { id:"sena_mosquera",    nombre:"SENA Mosquera",
+    voz:{ ida:"Próxima parada, SENA Mosquera.", vuelta:"Próxima parada, SENA Mosquera." },
+    pre:{ ida:{lat:null,lng:null}, vuelta:{lat:null,lng:null} } },
+  { id:"glorieta_purina",  nombre:"Glorieta de Mosquera / Purina",
+    // 10:10 Harinas El Lobo y 10:11 glorieta quedan a 1 minuto: un solo aviso.
+    voz:{ ida:"Próxima parada, glorieta de Mosquera, Purina.", vuelta:"Próxima parada, glorieta de Mosquera, Purina." },
+    pre:{ ida:{lat:null,lng:null}, vuelta:{lat:null,lng:null} } },
+  { id:"colanta",          nombre:"Colanta",
+    voz:{ ida:"Próxima parada, Colanta.", vuelta:"Próxima parada, Colanta." },
+    pre:{ ida:{lat:null,lng:null}, vuelta:{lat:null,lng:null} } },
+  { id:"puente_colsubsidio",nombre:"Puente de Colsubsidio",
+    voz:{ ida:"Próxima parada, puente de Colsubsidio.", vuelta:"Próxima parada, puente de Colsubsidio." },
+    pre:{ ida:{lat:null,lng:null}, vuelta:{lat:null,lng:null} } },
+];
+
+function verificarPuntosReferencia(pos){
+  if(!INTERRUPTORES_VOZ.puntosReferencia) return;
+  if(!pos || typeof pos.lat!=="number" || typeof pos.lng!=="number") return;
+  if(pos.precision && pos.precision > PRECISION_MAX_PUNTO_REF) return;
+  const sentido = direccionRuta; // geográfico, igual que VOZ_GEO
+  if(sentido!=="ida" && sentido!=="vuelta") return;
+  for(const p of PUNTOS_REFERENCIA){
+    const texto = p.voz && p.voz[sentido];
+    const pre = p.pre && p.pre[sentido];
+    if(!texto || !pre || typeof pre.lat!=="number" || typeof pre.lng!=="number") continue;
+    const clave = p.id + "_" + sentido;
+    if(puntosRefAnunciados.has(clave)) continue;
+    if(calcularDistancia(pos.lat, pos.lng, pre.lat, pre.lng) > RADIO_PUNTO_REFERENCIA) continue;
+    puntosRefAnunciados.add(clave);
+    const espera = (Date.now() - ultimaVozGeocercaMs < 8000) ? 6000 : 300;
+    setTimeout(()=>hablarConFiltro(texto, 1.0, 1.05), espera);
+    try{ diagCambio("punto_referencia", clave); }catch(e){}
+    break; // un solo aviso por lectura GPS
+  }
+}
+
+// ── Pantalla encendida durante el turno (Wake Lock) — con interruptor ──
+// Hallazgo 8 dic 2026: con TUNIM fuera de pantalla no suena la voz ni se
+// registra el GPS. Esto evita que la PANTALLA se apague sola; no evita la
+// pausa si el conductor cambia a otra aplicación.
+// Interruptor: config_comision/{empresa}.pantallaActivaTurno = true.
+var bloqueoPantalla = null;
+async function pedirPantallaActiva(){
+  try{
+    if(!INTERRUPTORES_VOZ.pantallaActiva || !("wakeLock" in navigator)) return;
+    if(document.visibilityState!=="visible" || !gpsActivo) return;
+    if(bloqueoPantalla && !bloqueoPantalla.released) return;
+    bloqueoPantalla = await navigator.wakeLock.request("screen");
+  }catch(e){ bloqueoPantalla = null; }
+}
+function soltarPantallaActiva(){
+  try{ if(bloqueoPantalla){ bloqueoPantalla.release(); } }catch(e){}
+  bloqueoPantalla = null;
+}
+document.addEventListener("visibilitychange",()=>{ if(document.visibilityState==="visible") pedirPantallaActiva(); });
+
+// Lectura de interruptores (1 lectura al conectar Firebase; si falla, todo queda apagado)
+async function leerInterruptoresVoz(){
+  try{
+    if(!window._fb || !window._fbReady) return;
+    const {db,doc,getDoc}=window._fb;
+    const emp=(configTurno&&configTurno.empresaId)||"autoboy";
+    const sc=await Promise.race([getDoc(doc(db,"config_comision",emp)),
+      new Promise((_,rej)=>setTimeout(()=>rej(new Error("tiempo agotado")),8000))]);
+    const c=sc.exists()?sc.data():{};
+    INTERRUPTORES_VOZ.puntosReferencia = c.puntosReferenciaVozActivo === true;
+    INTERRUPTORES_VOZ.avisoTarifaZona  = c.avisoTarifaZonaActivo === true;
+    INTERRUPTORES_VOZ.pantallaActiva   = c.pantallaActivaTurno === true;
+    pedirPantallaActiva();
+  }catch(e){}
+}
+window.addEventListener("fbReady",()=>setTimeout(leerInterruptoresVoz,5000));
+if(window._fbReady) setTimeout(leerInterruptoresVoz,5000);
+
 // Voces cortas por geocerca según dirección
 const VOZ_GEO = {
   // ── SENTIDO IDA — Soacha → Funza ──
@@ -1999,8 +2137,14 @@ const VOZ_GEO = {
   "G3_ida":    "Avenida Primera de Mayo. Tiquetes de tres mil trescientos, su parada.",
   "G4_ida":    "Río Bogotá. Frontera urbana. Tiquetes de tres mil setecientos, su zona.",
   "G5_ida":    "Bosa La Despensa. Origen tiquetes de siete mil.",
-  "G6_ida":    "Peaje Calle trece. Verifiquen tiquetes de siete u ocho mil.",
-  "G7_ida":    "Funza y Mosquera. Destino final. Gracias por viajar.",
+  // ── CORRECCIÓN (9 dic 2026) — ruta real del 8 dic ──
+  // G6: en la práctica se entrega una FICHA a quien paga $7.000 (sube en
+  // Bogotá) u $8.000 (sube en Soacha); en el peaje se pide alistarla.
+  // G7: su radio de 1,5 km se activa en la variante a Siberia (10:14),
+  // 12 min antes de INPEC; "destino final" confundía. La llegada real ya
+  // la anuncia la geocerca operativa ("Llegada a INPEC…").
+  "G6_ida":    "Peaje Río Bogotá. Pasajeros de siete u ocho mil, alisten su ficha.",
+  "G7_ida":    "Funza y Mosquera. Pasajeros de siete y ocho mil, alisten su bajada.",
   "G8_ida":    "Zona Planadas. Tarifa única tres mil cuatrocientos.",
   // ── CORRECCIÓN (8 dic 2026) — confirmado en ruta real a las 9:49 ──
   // En sentido Soacha → Funza la Calle 13 con Cali es el ORIGEN de la
@@ -2044,6 +2188,7 @@ function alEntrarGeocerca(geo, dist){
   // "Modo ida/vuelta". Tarifas y conteos no se tocan.
   const claveVoz = geo.codigo + "_" + direccionRuta;
   const vozMsg = VOZ_GEO[claveVoz];
+  ultimaVozGeocercaMs = Date.now(); // 9 dic 2026: los puntos de referencia esperan si acaba de hablar una geocerca
 
   // ── CORRECCIÓN (7 sep 2026) — beep eliminado ──
   // Confirmado en ruta real: sonarAlarma() usa new Audio().play(),
@@ -2256,6 +2401,7 @@ function notificarDescensoMasivo(geo){
   sentidoTrazadoActual = null;
   anuncioMosqueraHecho = false;
   avisoZonaFrancaHecho = false;
+  try{ puntosRefAnunciados.clear(); }catch(e){}
 }
 
 // Guardar evento de geocerca en Firebase
@@ -3024,6 +3170,7 @@ function setViaje(n){
     sentidoTrazadoActual = null;
     anuncioMosqueraHecho = false;
     avisoZonaFrancaHecho = false;
+    try{ puntosRefAnunciados.clear(); }catch(e){}
   }
   actualizarUI();guardarEstado();
   if(n>anterior) vozIniciarViaje(n);
@@ -4067,12 +4214,12 @@ function toggleGPS(){
 // Umbrales conservadores para evitar falsas alarmas:
 //   · solo con GPS reciente (< 60 s) y preciso (< 100 m)
 //   · margen de ~450 m al norte de G3
-// Se puede apagar con configTurno.avisoTarifaZona === false (Firestore).
+// Interruptor: config_comision/{empresa}.avisoTarifaZonaActivo = true (apagado por defecto).
 // ══════════════════════════════════════════════════════════════
 const AVISO_TARIFA_ZONA_MARGEN_LAT = 0.004; // ≈ 450 m
 function revisarTarifaZona(precio){
   try{
-    if(configTurno && configTurno.avisoTarifaZona === false) return null;
+    if(!INTERRUPTORES_VOZ.avisoTarifaZona) return null;
     if(direccionRuta !== "vuelta") return null;
     if(precio !== 2300 && precio !== 3300) return null;
     if(!posicionActual || Date.now()-posicionActualMs > 60000) return null;
