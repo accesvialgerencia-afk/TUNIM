@@ -22,7 +22,7 @@
   import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.0/firebase-app.js";
   import { getFirestore, doc, setDoc, getDoc, collection, addDoc, query, where, orderBy, getDocs, updateDoc, deleteDoc, serverTimestamp }
     from "https://www.gstatic.com/firebasejs/11.0.0/firebase-firestore.js";
-  import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut }
+  import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut, sendPasswordResetEmail }
     from "https://www.gstatic.com/firebasejs/11.0.0/firebase-auth.js";
 
   const firebaseConfig = {
@@ -34,18 +34,32 @@
     appId: "1:948598556990:web:00390ceefa5e5962f5846f"
   };
 
-  const app = initializeApp(firebaseConfig);
+  // ── 10 dic 2026: app con NOMBRE propio ("admin") ──
+  // Con la app por defecto, el panel heredaba la sesión ANÓNIMA que abren
+  // registro.html, index.html o reportes.html en el mismo sitio: se mostraba
+  // el panel, pero Firestore respondía "Missing or insufficient permissions"
+  // y todo salía en cero. Con nombre propio la sesión del panel va aparte.
+  const app = initializeApp(firebaseConfig, "admin");
   const db = getFirestore(app);
   const auth = getAuth(app);
 
   window._fb = { db, doc, setDoc, getDoc, collection, addDoc, query, where, orderBy, getDocs, updateDoc, deleteDoc, serverTimestamp };
-  window._auth = { auth, signInWithEmailAndPassword, onAuthStateChanged, signOut };
+  window._auth = { auth, signInWithEmailAndPassword, onAuthStateChanged, signOut, sendPasswordResetEmail };
   window._fbReady = true; // Firestore listo — el login real ocurre por separado
   window.dispatchEvent(new Event("fbReady"));
 
   // ── Vigilar el estado de sesión en tiempo real ──
   // Si alguien cierra sesión o el token expira, vuelve al login automáticamente.
   onAuthStateChanged(auth, (user)=>{
+    // Solo sirve una sesión de correo y contraseña (la que piden las reglas).
+    const esPassword = !!(user && !user.isAnonymous &&
+      (user.providerData||[]).some(p=>p && p.providerId==="password"));
+    if(user && !esPassword){
+      window._adminUser = null;
+      signOut(auth).catch(()=>{});
+      window.dispatchEvent(new Event("authStateChanged"));
+      return;
+    }
     window._adminUser = user; // null si no hay sesión activa
     window.dispatchEvent(new Event("authStateChanged"));
   });
@@ -190,6 +204,7 @@ html,body{width:100%;min-height:100vh;background:var(--bg);color:var(--text);fon
       onkeydown="if(event.key==='Enter')iniciarSesionAdmin()">
     <button class="login-btn" onclick="iniciarSesionAdmin()">INGRESAR</button>
     <div class="login-error" id="loginError">Correo o contraseña incorrectos</div>
+    <button type="button" onclick="recuperarClaveAdmin()" style="margin-top:14px;background:none;border:none;color:var(--muted2);font-size:0.75rem;text-decoration:underline;cursor:pointer">¿Olvidaste tu contraseña?</button>
   </div>
 </div>
 
@@ -488,10 +503,40 @@ async function iniciarSesionAdmin(){
     registrarAccesoAdmin(email, "exitoso");
   }catch(e){
     console.warn("Login admin:", e.code);
-    errEl.textContent = "Correo o contraseña incorrectos";
+    const c = e && e.code || "";
+    errEl.textContent =
+      c==="auth/too-many-requests" ? "Demasiados intentos. Espera unos minutos o usa «¿Olvidaste tu contraseña?»" :
+      c==="auth/network-request-failed" ? "Sin conexión a internet. Intenta de nuevo." :
+      c==="auth/invalid-email" ? "El correo no tiene un formato válido" :
+      "Correo o contraseña incorrectos";
     errEl.style.display = "block";
     registrarAccesoAdmin(email, "fallido");
   }
+}
+
+// ── 10 dic 2026: recuperar la contraseña del panel ──
+// Firebase envía un enlace al correo del administrador para poner una
+// contraseña nueva. Nadie (ni el código) ve la contraseña. El mensaje es el
+// mismo exista o no la cuenta, para no revelar qué correos son de admin.
+async function recuperarClaveAdmin(){
+  const email = document.getElementById("adminEmail").value.trim();
+  const errEl = document.getElementById("loginError");
+  errEl.style.display = "block";
+  if(!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)){
+    errEl.textContent = "Escribe arriba el correo del administrador y vuelve a tocar «¿Olvidaste tu contraseña?»";
+    return;
+  }
+  try{
+    const { auth, sendPasswordResetEmail } = window._auth;
+    await sendPasswordResetEmail(auth, email);
+  }catch(e){
+    console.warn("Recuperar clave:", e && e.code);
+    if(e && e.code==="auth/network-request-failed"){ errEl.textContent="Sin conexión a internet. Intenta de nuevo."; return; }
+    if(e && e.code==="auth/too-many-requests"){ errEl.textContent="Demasiadas solicitudes. Espera unos minutos."; return; }
+  }
+  errEl.style.color = "var(--verde)";
+  errEl.textContent = "Si ese correo es de un administrador, te llegó un enlace para crear una contraseña nueva. Revisa también Spam.";
+  setTimeout(()=>{ errEl.style.color=""; }, 15000);
 }
 
 // ── Auditoría de accesos — Fase B de seguridad ──
@@ -513,6 +558,7 @@ function mostrarAppAdmin(){
   document.getElementById("loginAdmin").style.display = "none";
   document.getElementById("appAdmin").style.display = "block";
   cargarTodo();
+  revisarVencimientos();
 }
 
 function mostrarLoginAdmin(){
@@ -1153,8 +1199,16 @@ async function aprobarVehiculo(id, placa, correo, nombres){
     reporte: msgCorreo,
     // 7 dic 2026: igual que index.html, el correo va al propietario registrado
     to_email: correo || "accesvialgerencia@gmail.com"
-  }).catch(e=>{ console.warn("Correo de aprobación no enviado:", e); toast("⚠ El correo no salió. Usa REENVIAR PIN","error"); });
-  toast("Vehiculo aprobado — PIN: " + pin + (pinPrevio ? " (mismo PIN del propietario)" : "") + " — correo enviado","");
+  }).then(()=>{
+    toast("Correo con el PIN enviado a " + (correo||"accesvialgerencia@gmail.com"),"");
+  }).catch(e=>{
+    console.warn("Correo de aprobación no enviado:", e);
+    // 10 dic 2026: si el correo falla (ej. cupo de EmailJS agotado), el PIN
+    // se muestra en una ventana que no desaparece sola, para entregarlo.
+    alert("Vehículo " + placa + " aprobado.\n\nEl correo NO salió (posible cupo de EmailJS agotado).\n\nPIN del propietario: " + pin +
+      (pinPrevio ? "\n(Es el mismo PIN de sus otros vehículos)" : "") + "\n\nEntrégueselo en persona o use REENVIAR PIN más tarde.");
+  });
+  toast("Vehiculo aprobado — PIN: " + pin + (pinPrevio ? " (mismo PIN del propietario)" : ""),"");
   // 7 dic 2026: el acceso al portal se da a mano (las reglas no dejan
   // escribir en /usuarios desde ninguna app, a propósito).
   setTimeout(()=>toast("Recuerda: en Firebase, agrega " + placa + " al campo placas de usuarios/" + String(correo||"").toLowerCase(),""), 3500);
@@ -1693,9 +1747,20 @@ function toast(msg,tipo=""){
 // Enter en PIN
 // (listener de adminPin eliminado — reemplazado por Firebase Auth)
 
-// Alertas automáticas de vencimiento (verificar cada vez que carga)
-window.addEventListener("fbReady",()=>{
+// Alertas automáticas de vencimiento
+// 10 dic 2026: antes corría al cargar la página, SIN sesión (las reglas lo
+// rechazaban: error en consola) y en cada recarga reenviaba los mismos
+// correos (gastaba el cupo de EmailJS). Ahora: solo con sesión de admin y
+// una vez al día por navegador.
+function revisarVencimientos(){
+  try{
+    const hoyKey = new Date().toISOString().slice(0,10);
+    if(localStorage.getItem("tunim_admin_vencimientos_dia")===hoyKey) return;
+    localStorage.setItem("tunim_admin_vencimientos_dia", hoyKey);
+  }catch(e){}
   setTimeout(async()=>{
+   try{
+    if(!window._adminUser) return;
     const {db,collection,getDocs,query,where} = window._fb;
     const snap = await getDocs(collection(db,"solicitudes_tunim"));
     const hoy = new Date();
@@ -1715,8 +1780,9 @@ window.addEventListener("fbReady",()=>{
         }).catch(()=>{});
       }
     });
+   }catch(e){ console.warn("Revisión de vencimientos:", e && e.code); }
   }, 3000);
-});
+}
 </script>
 </body>
 </html>
