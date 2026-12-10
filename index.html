@@ -1040,7 +1040,7 @@ async function validarYCargarTurno(placa, cedula){
       snapTarifas.forEach(d => tarifas.push(d.data()));
       tarifas.sort((a,b)=>(a.orden||0)-(b.orden||0));
       // Convertir al formato de RUTAS
-      RUTAS_DINAMICAS = tarifas.map(t=>({
+      const _listaFirestore = tarifas.map(t=>({
         nombre:          t.nombre,
         desde:           t.desde,
         hasta:           t.hasta,
@@ -1052,7 +1052,12 @@ async function validarYCargarTurno(placa, cedula){
         vozIda:          t.vozIda||"",
         vozVuelta:       t.vozVuelta||""
       }));
-      console.log("☁ Tarifas cargadas desde Firestore:", RUTAS_DINAMICAS.length);
+      // 10 dic 2026: los conteos se guardan por POSICIÓN del botón. Si el
+      // orden de Firestore difiere del fijo, tras recargar la página cada
+      // botón mostraba el conteo de OTRA tarifa (8 → 7 en $7.000).
+      RUTAS_DINAMICAS = alinearTarifasConRutas(_listaFirestore);
+      guardarTarifasTurno(RUTAS_DINAMICAS);
+      console.log("☁ Tarifas cargadas desde Firestore:", RUTAS_DINAMICAS ? RUTAS_DINAMICAS.length : "no coinciden, se usan las fijas");
     } else {
       console.log("⚡ Usando tarifas hardcodeadas (fallback Autoboy)");
     }
@@ -1084,7 +1089,92 @@ async function validarYCargarTurno(placa, cedula){
 
 // Obtener RUTAS activas — dinámicas o hardcodeadas
 function getRutas(){
+  if(!RUTAS_DINAMICAS && !_tarifasTurnoRevisadas){
+    const r = leerTarifasTurno();
+    if(r !== undefined){ _tarifasTurnoRevisadas = true; RUTAS_DINAMICAS = r; }
+  }
   return RUTAS_DINAMICAS || RUTAS;
+}
+
+// ══════════════════════════════════════════════════════════════
+// CONTEO POR TARIFA ESTABLE (10 dic 2026)
+// Reporte en ruta (9 dic): al marcar un pasajero de $7.000 el contador
+// pasó de 8 a 7. Causa reproducida: los conteos se guardan por posición
+// del botón; las tarifas de Firestore (orden por su campo "orden") y las
+// fijas del código pueden tener distinto orden, y al recargar la página a
+// mitad del turno se usaban las fijas → cada botón mostraba otra tarifa,
+// y el recaudo se calculaba con precios cruzados.
+// Solución: la lista de Firestore SIEMPRE se acomoda al orden fijo de
+// RUTAS, por precio (cada precio es único). Si no coinciden exactamente
+// (falta, sobra o se repite un precio), se usan las fijas y queda en
+// auditoría. La lista del turno se guarda para reusarla al recargar.
+// ══════════════════════════════════════════════════════════════
+const TARIFAS_TURNO_KEY = "tunim_tarifas_turno_v1";
+let _tarifasTurnoRevisadas = false;
+function alinearTarifasConRutas(lista){
+  try{
+    if(!Array.isArray(lista) || lista.length !== RUTAS.length) throw new Error("cantidad "+(lista&&lista.length)+" ≠ "+RUTAS.length);
+    const porPrecio = {};
+    lista.forEach(t=>{
+      const p = Number(t && t.precio);
+      if(porPrecio[p]) throw new Error("precio repetido "+p);
+      porPrecio[p] = t;
+    });
+    const alineada = RUTAS.map(r=>{
+      const t = porPrecio[r.precio];
+      if(!t) throw new Error("falta precio "+r.precio);
+      return { ...r, ...t, precio:r.precio, geocercaDestino: t.geocercaDestino || r.geocercaDestino };
+    });
+    return alineada;
+  }catch(e){
+    try{ auditLog("TARIFAS_NO_COINCIDEN","Firestore vs fijas: "+e.message+". Se usan las fijas.","security"); }catch(_){}
+    return null;
+  }
+}
+function guardarTarifasTurno(lista){
+  try{
+    if(!lista){ localStorage.removeItem(TARIFAS_TURNO_KEY); return; }
+    localStorage.setItem(TARIFAS_TURNO_KEY, JSON.stringify({ fecha: diaKey(), lista }));
+  }catch(e){}
+}
+// Devuelve la lista guardada, null si no sirve, o undefined si aún no se
+// puede leer (configTurno todavía no existe al cargar la página).
+function leerTarifasTurno(){
+  let ct;
+  try{ ct = configTurno; }catch(e){ return undefined; }
+  try{
+    const d = JSON.parse(localStorage.getItem(TARIFAS_TURNO_KEY)||"null");
+    if(!d || !Array.isArray(d.lista)) return null;
+    const fechaTurno = (ct && ct.fechaInicio) || diaKey();
+    if(d.fecha !== fechaTurno) return null;
+    // Solo se acepta si conserva exactamente el orden de precios fijo
+    if(d.lista.length !== RUTAS.length || d.lista.some((t,i)=>Number(t.precio)!==RUTAS[i].precio)) return null;
+    return d.lista;
+  }catch(e){ return null; }
+}
+
+// Cuadre: contador por tarifa frente a la lista de pasajeros registrados.
+// Solo avisa y deja registro; nunca cambia conteos ni dinero.
+let _ultimoDescuadre = "", _avisoDescuadreMostrado = false;
+function verificarCuadreConteos(){
+  try{
+    if(!estado || !Array.isArray(estado.historial) || estado.historial.length >= 300) return null;
+    const rutas = getRutas();
+    const porContador = {}, porLista = {};
+    estado.conteos.forEach((c,i)=>{ const p = rutas[i] && rutas[i].precio; if(p) porContador[p] = (porContador[p]||0) + c; });
+    estado.historial.forEach(h=>{ if(h && h.precio) porLista[h.precio] = (porLista[h.precio]||0) + 1; });
+    const precios = new Set([...Object.keys(porContador), ...Object.keys(porLista)]);
+    const dif = [];
+    precios.forEach(p=>{ const a=porContador[p]||0, b=porLista[p]||0; if(a!==b) dif.push("$"+p+": contador "+a+" / registrados "+b); });
+    const clave = dif.join(" · ");
+    if(dif.length && clave !== _ultimoDescuadre){
+      _ultimoDescuadre = clave;
+      auditLog("DESCUADRE_CONTEO", clave, "security");
+      if(!_avisoDescuadreMostrado){ _avisoDescuadreMostrado = true; mostrarToast("⚠ El conteo no cuadra: "+dif[0],"alerta"); }
+    }
+    if(!dif.length) _ultimoDescuadre = "";
+    return dif;
+  }catch(e){ return null; }
 }
 
 const META_MIN=28, MULTA1=10000, MULTAN=5000;
@@ -2625,7 +2715,9 @@ async function cargarTurnoDesdeFirebase(placa, fecha, cedula){
         try{
           const _totLocal=(estado.conteos||[]).reduce((a,b)=>a+b,0);
           const _totNube=data.conteos.reduce((a,b)=>a+b,0);
-          if(_totLocal>_totNube){
+          // 10 dic 2026: además del total, ninguna TARIFA puede bajar.
+          const _algunaMayor=(estado.conteos||[]).some((c,i)=>c>(data.conteos[i]||0));
+          if(_totLocal>_totNube || _algunaMayor){
             diagCambio("restaurar_conserva_local","local "+_totLocal+" > nube "+_totNube);
             mostrarToast("☁ Se conservan tus "+_totLocal+" pax (la nube tenía "+_totNube+")","");
             try{ persistirEstadoTurno(); }catch(e){}
@@ -4298,6 +4390,7 @@ function registrar(idx){
     vozPagoRegistrado(ruta.precio);
   }
   actualizarUI();
+  verificarCuadreConteos();
   guardarPasajeroFirebase(reg);
   // ── PERSISTENCIA ROBUSTA: R1 — guardar estado completo por cada pasajero ──
   persistirEstadoTurno();
