@@ -1211,8 +1211,46 @@ async function aprobarVehiculo(id, placa, correo, nombres){
   toast("Vehiculo aprobado — PIN: " + pin + (pinPrevio ? " (mismo PIN del propietario)" : ""),"");
   // 7 dic 2026: el acceso al portal se da a mano (las reglas no dejan
   // escribir en /usuarios desde ninguna app, a propósito).
-  setTimeout(()=>toast("Recuerda: en Firebase, agrega " + placa + " al campo placas de usuarios/" + String(correo||"").toLowerCase(),""), 3500);
+  // 13 dic 2026 (Mejora de flujo): en vez de un aviso fugaz que se borra
+  // solo, se muestra un recuadro fijo con el correo y la placa EXACTOS y un
+  // botón para copiarlos — así no se teclea mal el último paso manual en
+  // la consola de Firebase (causa silenciosa de "el propietario no entra").
+  mostrarPasoPortal(String(correo||"").toLowerCase(), placa);
   cargarVehiculos();
+}
+
+// ── Mejora de flujo (13 dic 2026): recuadro fijo del último paso manual ──
+// NO escribe nada en Firebase (las reglas lo prohíben a propósito). Solo
+// le recuerda al admin, con los datos exactos listos para copiar, que debe
+// agregar la placa en usuarios/{correo}.placas desde la consola de Firebase.
+function mostrarPasoPortal(correo, placa){
+  const anterior = document.getElementById("paso-portal-overlay");
+  if(anterior) anterior.remove();
+  const ov = document.createElement("div");
+  ov.id = "paso-portal-overlay";
+  ov.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,0.72);display:flex;align-items:center;justify-content:center;padding:20px;z-index:3000";
+  const docId = correo || "(sin correo)";
+  ov.innerHTML = `
+    <div style="background:#0D1117;border:1px solid #243040;border-radius:16px;max-width:420px;width:100%;padding:24px;text-align:left;color:#E8EDF2;font-family:'Inter',sans-serif">
+      <div style="font-size:1.05rem;font-weight:800;margin-bottom:6px">✅ Vehículo ${placa} aprobado</div>
+      <div style="font-size:0.82rem;color:#7A8A9A;margin-bottom:16px">Falta 1 paso manual para que el propietario entre al <b>portal</b>. Hazlo en la consola de Firebase:</div>
+      <div style="font-size:0.8rem;line-height:1.6;background:#131920;border:1px solid #1C2733;border-radius:10px;padding:12px;margin-bottom:14px">
+        <div style="color:#7A8A9A;margin-bottom:4px">1. Abre el documento:</div>
+        <div style="font-family:'JetBrains Mono',monospace;color:#F5C800;word-break:break-all">usuarios/${docId}</div>
+        <div style="color:#7A8A9A;margin:10px 0 4px">2. En el campo <b>placas</b> (lista), agrega:</div>
+        <div style="font-family:'JetBrains Mono',monospace;color:#00C47A;font-size:1rem">${placa}</div>
+      </div>
+      <div style="display:flex;gap:8px">
+        <button id="pp-copiar" style="flex:1;background:#2B6CB0;color:#fff;border:none;border-radius:10px;padding:12px;font-weight:700;cursor:pointer">📋 Copiar placa</button>
+        <button id="pp-cerrar" style="flex:1;background:#243040;color:#E8EDF2;border:none;border-radius:10px;padding:12px;font-weight:700;cursor:pointer">Ya lo hice</button>
+      </div>
+    </div>`;
+  document.body.appendChild(ov);
+  document.getElementById("pp-copiar").onclick = async ()=>{
+    try{ await navigator.clipboard.writeText(placa); toast("Placa copiada: "+placa,""); }
+    catch(e){ toast("Copia manual: "+placa,"warn"); }
+  };
+  document.getElementById("pp-cerrar").onclick = ()=> ov.remove();
 }
 
 async function rechazarVehiculo(id, placa){
