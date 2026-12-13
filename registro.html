@@ -238,6 +238,21 @@ html,body{width:100%;min-height:100vh;background:var(--bg);color:var(--text);fon
             <input class="f-input" id="reg-modelo" type="text" placeholder="Ej: 2018" autocomplete="off">
           </div>
         </div>
+        <!-- 13 dic 2026 (Mejora #3): conductor titular de ESTE vehículo. El dueño
+             siempre lo conoce al registrar. Al aprobar, admin.html lo crea solo. -->
+        <div class="f-grid">
+          <div class="f-group">
+            <label class="f-label">Nombre del conductor *</label>
+            <input class="f-input" id="reg-con-nombres" type="text" placeholder="Nombres y apellidos del conductor" autocomplete="off">
+            <div class="f-hint">Quien manejará este vehículo (el titular)</div>
+            <span class="campo-error" id="err-con-nombres">Ingresa el nombre del conductor</span>
+          </div>
+          <div class="f-group">
+            <label class="f-label">Cédula del conductor *</label>
+            <input class="f-input" id="reg-con-cedula" type="text" inputmode="numeric" maxlength="12" placeholder="Solo números" autocomplete="off" style="font-family:'JetBrains Mono',monospace;letter-spacing:2px" oninput="this.value=this.value.replace(/[^0-9]/g,'')">
+            <span class="campo-error" id="err-con-cedula">Cédula del conductor inválida</span>
+          </div>
+        </div>
         <!-- 7 dic 2026: varios vehículos del mismo propietario en una sola solicitud -->
         <div id="lista-vehiculos" class="f-group" style="display:none"></div>
         <button type="button" class="btn-secondary" id="btn-agregar-vehiculo" onclick="agregarVehiculo()" style="margin:0 0 14px">+ AGREGAR OTRO VEHÍCULO</button>
@@ -339,7 +354,10 @@ function leerVehiculoActual(){
     placa:  document.getElementById("reg-placa").value.trim().toUpperCase(),
     orden:  document.getElementById("reg-orden").value.trim(),
     marca:  document.getElementById("reg-marca").value.trim(),
-    modelo: document.getElementById("reg-modelo").value.trim()
+    modelo: document.getElementById("reg-modelo").value.trim(),
+    // Mejora #3 (13 dic 2026): conductor titular de este vehículo
+    conductorNombres: document.getElementById("reg-con-nombres").value.trim(),
+    conductorCedula:  document.getElementById("reg-con-cedula").value.trim()
   };
 }
 function vehiculoVacio(v){ return !v.placa && !v.orden && !v.marca && !v.modelo; }
@@ -347,13 +365,16 @@ function validarVehiculo(v){
   let ok = true;
   if(!v.placa||v.placa.length<5){ mostrarError("err-placa","reg-placa"); ok=false; }else ocultarError("err-placa","reg-placa");
   if(!v.orden){ mostrarError("err-orden","reg-orden"); ok=false; }else ocultarError("err-orden","reg-orden");
+  // Mejora #3: el conductor titular es obligatorio (el dueño siempre lo conoce)
+  if(!v.conductorNombres){ mostrarError("err-con-nombres","reg-con-nombres"); ok=false; }else ocultarError("err-con-nombres","reg-con-nombres");
+  if(!v.conductorCedula||v.conductorCedula.length<6){ mostrarError("err-con-cedula","reg-con-cedula"); ok=false; }else ocultarError("err-con-cedula","reg-con-cedula");
   if(ok && vehiculos.some(x => normPlaca(x.placa) === normPlaca(v.placa))){
     mostrarError("err-placa","reg-placa"); toast("Esa placa ya está en la lista","error"); return false;
   }
   return ok;
 }
 function limpiarVehiculoActual(){
-  ["reg-placa","reg-orden","reg-marca","reg-modelo"].forEach(id => { document.getElementById(id).value = ""; });
+  ["reg-placa","reg-orden","reg-marca","reg-modelo","reg-con-nombres","reg-con-cedula"].forEach(id => { document.getElementById(id).value = ""; });
 }
 function agregarVehiculo(){
   const v = leerVehiculoActual();
@@ -375,7 +396,7 @@ function pintarVehiculos(){
   cont.style.display = "block";
   cont.innerHTML = '<label class="f-label">Vehículos agregados (' + vehiculos.length + ')</label>' +
     vehiculos.map((v,i) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:10px;margin-bottom:6px;font-size:0.8rem">
-      <span><b style="font-family:'JetBrains Mono',monospace;letter-spacing:1px">${escH(v.placa)}</b> · Orden ${escH(v.orden)}${v.marca?" · "+escH(v.marca)+" "+escH(v.modelo):""}</span>
+      <span><b style="font-family:'JetBrains Mono',monospace;letter-spacing:1px">${escH(v.placa)}</b> · Orden ${escH(v.orden)}${v.marca?" · "+escH(v.marca)+" "+escH(v.modelo):""}${v.conductorNombres?"<br><span style='color:var(--muted);font-size:0.72rem'>👤 "+escH(v.conductorNombres)+"</span>":""}</span>
       <button type="button" onclick="quitarVehiculo(${i})" style="background:none;border:1px solid var(--border);color:var(--muted);border-radius:8px;padding:6px 10px;cursor:pointer">Quitar</button>
     </div>`).join("");
 }
@@ -444,7 +465,7 @@ function irPaso3(){
         ${filaResumen("Correo", datosForm.correo)}
         ${filaResumen("Teléfono", datosForm.telefono)}
         ${filaResumen("Empresa", datosForm.empresa)}
-        ${vehiculos.map((v,i) => filaResumen(vehiculos.length>1 ? "Vehículo " + (i+1) : "Placa", v.placa + " · Orden " + v.orden + (v.marca ? " · " + v.marca + " " + v.modelo : ""))).join("")}
+        ${vehiculos.map((v,i) => filaResumen(vehiculos.length>1 ? "Vehículo " + (i+1) : "Placa", v.placa + " · Orden " + v.orden + (v.marca ? " · " + v.marca + " " + v.modelo : "") + (v.conductorNombres ? " · 👤 " + v.conductorNombres : ""))).join("")}
         ${filaResumen("Corredor", datosForm.corredor)}
       </div>
     </div>`;
@@ -495,6 +516,10 @@ async function enviarSolicitud(){
         corredor:   datosForm.corredor,
         marca:      v.marca||"",
         modelo:     v.modelo||"",
+        // Mejora #3 (13 dic 2026): conductor titular. admin.html lo lee al
+        // aprobar y crea el conductor automáticamente (camino A, antes dormido).
+        conductorNombres: v.conductorNombres||"",
+        conductorCedula:  v.conductorCedula||"",
         estado:     "pendiente",
         planTunim:  "prueba",
         esPrueba:   true,

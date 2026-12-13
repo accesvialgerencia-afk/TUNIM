@@ -1013,6 +1013,26 @@ async function validarYCargarTurno(placa, cedula){
       return {ok:false};
     }
 
+    // ── CANDADO POR PLACA (13 dic 2026) — Mejora de flujo de registro ──
+    // Cada conductor se registra con las placas que tiene autorizadas
+    // (campo placasAutorizadas, ya guardado por admin.html al crear/aprobar).
+    // Antes, index.html solo validaba la EMPRESA: un conductor activo podía
+    // iniciar turno en CUALQUIER vehículo de su empresa, aunque no fuera el
+    // suyo (caso real confirmado: placa TAM-102, 12 dic 2026).
+    //
+    // DISEÑO TOLERANTE (lección del 5 dic): si el conductor NO tiene lista
+    // de placas (vacía o ausente — conductores antiguos), NO se bloquea, para
+    // no dejar a nadie sin trabajar. El candado SOLO aplica cuando la lista
+    // existe y tiene al menos una placa. El admin ACCESVIAL nunca se bloquea.
+    const placasCond = (Array.isArray(cond.placasAutorizadas) ? cond.placasAutorizadas : [])
+      .map(p => String(p||"").toUpperCase().trim()).filter(Boolean);
+    if(!esAdmin && placasCond.length > 0 && !placasCond.includes(String(placaReal).toUpperCase().trim())){
+      mostrarEst("❌ No tienes asignada esta placa — contacta a ACCESVIAL","err");
+      auditLog("CONDUCTOR_PLACA_NO_ASIGNADA","CC-hash:"+cedulaHashBusqueda+" placa:"+placaReal,"security");
+      registrarIntentoFallido("Placa no asignada al conductor: "+placaReal);
+      return {ok:false};
+    }
+
     if(esAdmin){
       auditLog("ACCESO_ADMIN","CC-hash:"+cedulaHashBusqueda+" opera placa:"+placa+" empresa:"+veh.empresaId,"security");
     }
