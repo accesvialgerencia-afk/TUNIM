@@ -2784,6 +2784,10 @@ async function guardarLiquidacionFirebase(resumen){
     await setDoc(doc(db,"liquidaciones",idTurnoLiq),{
       idTurno:           idTurnoLiq,
       placa:             configTurno.placa,
+      // 13 dic 2026 — Brecha #4: sello de manilla (misma fuente que turnos_activos
+      // y pasajeros). La regla de Firestore exige que coincida con auth.uid, así
+      // nadie puede escribir la liquidación de otro conductor desde otro celular.
+      uidConductor:      window._fb?.auth?.currentUser?.uid || "",
       cedulaConductor:   configTurno.cedula||"",
       nombreConductor:   configTurno.nombreConductor||"",
       empresa:           configTurno.empresa||"Autoboy",
