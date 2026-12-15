@@ -36,7 +36,7 @@ registro.html, que sí funciona. -->
 <!-- ══ FIREBASE SDK ══ -->
 <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.0/firebase-app.js";
-  import { getFirestore, doc, setDoc, getDoc, collection, addDoc, query, where, orderBy, getDocs, serverTimestamp, increment }
+  import { getFirestore, initializeFirestore, persistentLocalCache, persistentSingleTabManager, doc, setDoc, getDoc, collection, addDoc, query, where, orderBy, getDocs, serverTimestamp, increment }
     from "https://www.gstatic.com/firebasejs/11.0.0/firebase-firestore.js";
   import { getAuth, signInAnonymously, onAuthStateChanged }
     from "https://www.gstatic.com/firebasejs/11.0.0/firebase-auth.js";
@@ -52,11 +52,25 @@ registro.html, que sí funciona. -->
   };
 
   const app = initializeApp(firebaseConfig);
-  const db  = getFirestore(app);
-  const auth = getAuth(app);
 
-  // Persistencia offline — API moderna Firebase 11
-  // enableIndexedDbPersistence está deprecado en v11
+  // ── PERSISTENCIA OFFLINE (caché local) — API moderna Firebase 11 ──
+  // Encola en el celular las escrituras hechas sin señal (pasajeros,
+  // eventos de geocerca, recorridos) y las sube solas al reconectar.
+  // Si el aparato no soporta IndexedDB o la caché falla al iniciar,
+  // cae SOLO al modo normal en memoria — idéntico al comportamiento
+  // anterior, sin romper nada (paracaídas de reserva).
+  let db;
+  try {
+    db = initializeFirestore(app, {
+      localCache: persistentLocalCache({ tabManager: persistentSingleTabManager() })
+    });
+    console.log("✅ Firestore: cache offline activada");
+  } catch (e) {
+    console.warn("⚠ Firestore: cache offline no disponible, modo normal:", e);
+    db = getFirestore(app);
+  }
+
+  const auth = getAuth(app);
 
   // Exponer globalmente para usar desde el script principal
   window._fb = { db, doc, setDoc, getDoc, collection, addDoc, query, where, orderBy, getDocs, serverTimestamp, increment, auth };
