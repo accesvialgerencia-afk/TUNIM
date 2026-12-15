@@ -2512,20 +2512,30 @@ async function cargarTurnoDesdeFirebase(placa, fecha, cedula){
     if(snap.exists()){
       const data=snap.data();
       if(data.conteos&&data.conteos.length===RUTAS.length){
-        // ── CORRECCIÓN (27 oct 2026) — la restauración nunca baja pasajeros ──
-        // Antes: se reemplazaban SIEMPRE los conteos y el historial del
-        // aparato por los de la nube. Si la nube iba un pasajero atrás
-        // (sincronización en camino o sin señal), ese pasajero desaparecía
-        // del contador y del historial (8 → 7 pax en la tarifa de $7.000).
-        // Ahora: si el aparato tiene más pasajeros que la nube, se conserva
-        // lo del aparato y se sube a la nube. Solo gana la nube cuando
-        // tiene más (por ejemplo, otro aparato registró en el mismo turno).
+        // ── CORRECCIÓN (27 oct 2026, reforzada 15 dic 2026) ──
+        // INVARIANTE: el conteo y el dinero de un turno NUNCA bajan.
+        // El aparato tiene SIEMPRE el dato completo: lo registrado SIN
+        // internet se guarda local (localStorage) pero NO viaja a la nube
+        // hasta reconectar, así que la nube casi siempre va atrás. Antes el
+        // guard solo comparaba pax con ">": en EMPATE dejaba ganar a la nube,
+        // que podía cambiar la composición, el dinero o truncar el historial
+        // (de ahí el 8 → 7 en el $7.000, que reapareció tras el parche viejo).
+        // Ahora el aparato solo cede si la nube viene ESTRICTAMENTE adelante
+        // en pax Y en dinero (caso real: otro dispositivo en el mismo turno).
+        // En empate, o si el aparato va adelante en cualquiera, se conserva
+        // el aparato y se re-sube. Si el aparato está vacío (pax 0), gana la
+        // nube (restauración en un celular nuevo). Todo el bloque está en
+        // try/catch: ante cualquier error, cae al comportamiento anterior.
         try{
-          const _totLocal=(estado.conteos||[]).reduce((a,b)=>a+b,0);
-          const _totNube=data.conteos.reduce((a,b)=>a+b,0);
-          if(_totLocal>_totNube){
-            diagCambio("restaurar_conserva_local","local "+_totLocal+" > nube "+_totNube);
-            mostrarToast("☁ Se conservan tus "+_totLocal+" pax (la nube tenía "+_totNube+")","");
+          const _prec=(i)=>{ try{ return (getRutas()[i]||RUTAS[i]||{}).precio||0; }catch(_){ return 0; } };
+          const _dinero=(arr)=> (arr||[]).reduce((s,c,i)=>s+(c||0)*_prec(i),0);
+          const _paxLocal=(estado.conteos||[]).reduce((a,b)=>a+(b||0),0);
+          const _paxNube =(data.conteos||[]).reduce((a,b)=>a+(b||0),0);
+          const _dinLocal=_dinero(estado.conteos), _dinNube=_dinero(data.conteos);
+          const _nubeAdelante=(_paxNube>_paxLocal)&&(_dinNube>=_dinLocal);
+          if(_paxLocal>0 && !_nubeAdelante){
+            diagCambio("restaurar_conserva_local","local "+_paxLocal+"pax/$"+_dinLocal+" ≥ nube "+_paxNube+"pax/$"+_dinNube);
+            mostrarToast("☁ Se conservan tus "+_paxLocal+" pax (la nube tenía "+_paxNube+")","");
             try{ persistirEstadoTurno(); }catch(e){}
             return;
           }
