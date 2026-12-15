@@ -1678,6 +1678,41 @@ function estaDentroDeGeocerca(lat, lng, geocerca){
   return dist <= geocerca.radio;
 }
 
+// ── PANTALLA ACTIVA DURANTE EL TURNO (Wake Lock) — 15 dic 2026 ──
+// Mantiene la pantalla encendida mientras el GPS esté activo, para que el
+// navegador NO pause watchPosition: así se siguen registrando geocercas y
+// recorridos durante TODA la ruta. Antes, al apagarse la pantalla sola, el GPS
+// se congelaba y el mapa quedaba en 0. Interruptor remoto, apagable SIN resubir
+// la app: config_comision/{empresa}.pantallaActivaTurno === false lo desactiva
+// (ausente o cualquier otro valor → activado por defecto). Si el navegador no
+// soporta Wake Lock, no hace nada (feature-detect). El bloqueo se suelta al
+// detener el GPS o al ocultar la app, y se vuelve a pedir al regresar a ella.
+var _wakeLock=null, _wakeLockHabilitado=true, _wakeLockFlagLeido=false;
+async function pedirPantallaActiva(){
+  try{
+    if(!_wakeLockHabilitado || !("wakeLock" in navigator)) return;
+    if(document.visibilityState!=="visible" || !gpsActivo) return;
+    if(_wakeLock && !_wakeLock.released) return;
+    _wakeLock=await navigator.wakeLock.request("screen");
+    if(_wakeLock && _wakeLock.addEventListener) _wakeLock.addEventListener("release",()=>{ _wakeLock=null; });
+  }catch(e){ _wakeLock=null; }
+}
+function soltarPantallaActiva(){
+  try{ if(_wakeLock) _wakeLock.release(); }catch(e){}
+  _wakeLock=null;
+}
+document.addEventListener("visibilitychange",()=>{ if(document.visibilityState==="visible") pedirPantallaActiva(); });
+// Interruptor remoto: 1 lectura, reusa avLeerConfig(); si falla, queda activado.
+async function leerInterruptorPantalla(){
+  if(_wakeLockFlagLeido) return;
+  try{
+    if(!window._fb || !window._fbReady) return;
+    const cfg=await avLeerConfig();
+    _wakeLockFlagLeido=true;
+    if(cfg && cfg.pantallaActivaTurno===false){ _wakeLockHabilitado=false; soltarPantallaActiva(); }
+  }catch(e){}
+}
+
 // Iniciar GPS
 function iniciarGPS(){
   if(!navigator.geolocation){
@@ -1686,6 +1721,9 @@ function iniciarGPS(){
   }
   mostrarToast("📍 GPS activado — monitoreando ruta","");
   gpsActivo = true;
+  // Mantener la pantalla encendida para que el GPS no se pause (con interruptor remoto).
+  pedirPantallaActiva();
+  leerInterruptorPantalla();
 
   watchId = navigator.geolocation.watchPosition(
     (pos) => {
@@ -1721,6 +1759,7 @@ function detenerGPS(){
     navigator.geolocation.clearWatch(watchId);
     watchId = null;
     gpsActivo = false;
+    soltarPantallaActiva();
     mostrarToast("📍 GPS desactivado","warn");
   }
 }
