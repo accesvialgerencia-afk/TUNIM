@@ -3285,31 +3285,6 @@ function hablar(texto, velocidad=0.9, tono=1.1){
   }
 }
 
-// ══ 🎄 SALUDO DE NAVIDAD — SOLO el 24 de diciembre 2026 (se desactiva solo) ══
-// Muestra un botón flotante festivo; al tocarlo, saluda a los pasajeros por voz
-// con la misma función hablar() del resto de avisos. Envuelto en try/catch: jamás
-// puede afectar la operación. Después del 24 de dic no aparece ni hace nada.
-(function saludoNavidad2026(){
-  try{
-    const hoy=new Date();
-    if(!(hoy.getFullYear()===2026 && hoy.getMonth()===11 && hoy.getDate()===24)) return;
-    const mensaje="¡Feliz Navidad a todos nuestros pasajeros! De parte de toda la empresa, mil gracias por su fidelidad durante todo este año. Que la paz y las bendiciones de esta Navidad lleguen a usted y a su familia. ¡Feliz Navidad!";
-    function ponerBoton(){
-      try{
-        if(document.getElementById("btnNavidad2026")) return;
-        const b=document.createElement("button");
-        b.id="btnNavidad2026"; b.type="button";
-        b.textContent="🎄 Feliz Navidad";
-        b.style.cssText="position:fixed;left:14px;bottom:14px;z-index:99999;background:#C1121F;color:#fff;border:2px solid #F5C800;border-radius:14px;padding:11px 16px;font-size:15px;font-weight:700;box-shadow:0 4px 14px rgba(0,0,0,.45);cursor:pointer";
-        b.onclick=function(){ try{ hablar(mensaje,0.92,1.05); }catch(_){} };
-        document.body.appendChild(b);
-      }catch(_){}
-    }
-    if(document.body) ponerBoton();
-    else window.addEventListener("DOMContentLoaded",ponerBoton);
-  }catch(_){}
-})();
-
 // ══ VOZ AL PASAJERO SEGÚN TARIFA Y DIRECCIÓN ══
 let direccionRuta = "ida"; // "ida"=Soacha→Funza | "vuelta"=Funza→Soacha (SIEMPRE geográfico, uso INTERNO)
 
