@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>TUNIM — Conteo de pasajeros</title>
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<!--
+  CONTEO AUTOMÁTICO DE PASAJEROS — sección de TUNIM (solo lectura de Firestore).
+  Esta página NO procesa video ni escribe datos: solo MUESTRA los números que
+  el programa Python (RF-DETR + seguimiento + conteo de línea) escribe en
+  Firestore. El video en vivo se queda en la ventana local de Python.
+
+  Modelo de datos que lee esta página (lo escribe el agente Python):
+    Doc en vivo:  conteo_vivo/{PLACA} = {
+        placa, suben, bajan, aBordo,
+        actualizado (serverTimestamp),
+        camara    ('ok' | 'sin_senal')   [opcional],
+        deteccion ('activa' | 'inactiva')[opcional]
+    }
+    Historial:    conteo_historial  (docs) = {
+        placa, suben, bajan, aBordo,
+        fecha ('YYYY-MM-DD'), ts (serverTimestamp)
+    }
+-->
+<style>
+:root{
+  --noche-0:#080B10; --noche-1:#0D1219; --noche-2:#141B25;
+  --linea:#26303D; --linea-fuerte:#3A4757;
+  --texto:#EAF0F7; --texto-sec:#8C9BAF; --texto-mute:#5A6779;
+  --ambar:#FFB020; --ambar-suave:#3A2B0F;
+  --verde:#2FD48A; --verde-suave:#0F2B21;
+  --rojo:#FF5D5D; --rojo-suave:#3A1414;
+}
+*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{width:100%;min-height:100vh;background:var(--noche-0);color:var(--texto);font-family:'Inter',sans-serif}
+.wrap{max-width:420px;margin:0 auto;min-height:100vh;display:flex;flex-direction:column}
+.hidden{display:none !important}
+
+/* Header (idéntico al resto de TUNIM) */
+.header{padding:16px 20px 12px;background:var(--noche-1);border-bottom:1px solid var(--linea);display:flex;align-items:center;justify-content:space-between;gap:10px}
+.header-marca{font-family:'Bebas Neue',sans-serif;font-size:1.3rem;letter-spacing:3px}
+.header-marca span{color:var(--ambar)}
+.header-quien{font-size:0.66rem;color:var(--texto-sec);margin-top:2px}
+.btn-salir{background:none;border:1px solid var(--linea);color:var(--texto-mute);font-size:0.6rem;padding:5px 10px;border-radius:14px;cursor:pointer;flex-shrink:0;text-decoration:none;display:inline-flex;align-items:center}
+
+/* Selector de placa */
+.placa-bar{display:flex;gap:8px;align-items:center;padding:12px 20px 0}
+.placa-in{flex:1;background:var(--noche-2);border:1px solid var(--linea);border-radius:10px;color:var(--texto);padding:9px 12px;font-family:'JetBrains Mono',monospace;letter-spacing:2px;font-size:0.85rem;text-transform:uppercase}
+.placa-btn{background:var(--ambar);border:none;color:#1A1200;font-family:'Bebas Neue',sans-serif;letter-spacing:2px;font-size:0.95rem;padding:9px 16px;border-radius:10px;cursor:pointer}
+
+/* Pulso de estado (idéntico al resto de TUNIM) */
+.pulso-wrap{display:flex;align-items:center;gap:8px;padding:10px 20px;background:var(--verde-suave);border-bottom:1px solid var(--linea);margin-top:12px}
+.pulso{position:relative;width:8px;height:8px;flex-shrink:0}
+.pulso::before,.pulso::after{content:'';position:absolute;inset:0;border-radius:50%;background:var(--verde)}
+.pulso::after{animation:pa 2s ease-out infinite}
+@keyframes pa{0%{box-shadow:0 0 0 0 rgba(47,212,138,.55)}100%{box-shadow:0 0 0 8px rgba(47,212,138,0)}}
+.pulso-wrap.off{background:var(--noche-1)}
+.pulso-wrap.off .pulso::before,.pulso-wrap.off .pulso::after{background:var(--texto-mute);animation:none}
+.pulso-txt{font-size:0.66rem;color:var(--verde);letter-spacing:1px;text-transform:uppercase;font-weight:600}
+.pulso-wrap.off .pulso-txt{color:var(--texto-mute)}
+.pulso-sub{margin-left:auto;font-size:0.6rem;color:var(--texto-mute);font-family:'JetBrains Mono',monospace}
+
+.contenido{flex:1;padding:20px}
+
+/* Tarjeta grande: a bordo */
+.abordo{background:var(--noche-2);border:1px solid var(--ambar);border-radius:16px;padding:18px 20px;margin-bottom:12px;text-align:center}
+.abordo .lbl{font-size:0.58rem;color:var(--texto-mute);letter-spacing:1.5px;text-transform:uppercase;margin-bottom:4px}
+.abordo .val{font-family:'Bebas Neue',sans-serif;font-size:3.4rem;line-height:1;color:var(--ambar)}
+.abordo .uni{font-size:0.62rem;color:var(--texto-sec);letter-spacing:1px;text-transform:uppercase;margin-top:2px}
+
+/* Subieron / Bajaron */
+.metric-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:8px}
+.metric-card{background:var(--noche-2);border:1px solid var(--linea);border-radius:14px;padding:16px}
+.metric-card .ico{font-size:1rem;margin-bottom:6px}
+.metric-lbl{font-size:0.56rem;color:var(--texto-mute);letter-spacing:1px;text-transform:uppercase;margin-bottom:6px}
+.metric-val{font-family:'Bebas Neue',sans-serif;font-size:2rem;line-height:1}
+.metric-val.up{color:var(--verde)}
+.metric-val.down{color:var(--rojo)}
+
+.seccion-titulo{font-size:0.6rem;color:var(--texto-mute);letter-spacing:1.5px;text-transform:uppercase;margin:20px 0 10px}
+.card{background:var(--noche-2);border:1px solid var(--linea);border-radius:14px;padding:16px}
+.fila{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--linea);font-size:0.82rem}
+.fila:last-child{border-bottom:none}
+.fila .lbl{color:var(--texto-sec);font-family:'JetBrains Mono',monospace;font-size:0.74rem}
+.fila .val{font-weight:600;font-family:'JetBrains Mono',monospace;text-align:right}
+.empty{text-align:center;padding:28px 20px;color:var(--texto-mute);font-size:0.82rem}
+.empty .ico{font-size:1.8rem;margin-bottom:8px;opacity:.5}
+.nota{font-size:0.62rem;color:var(--texto-mute);text-align:center;padding:16px 20px 28px;line-height:1.6}
+.nota strong{color:var(--texto-sec)}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="header">
+    <div>
+      <div class="header-marca">TU<span>NIM</span></div>
+      <div class="header-quien">Conteo automático de pasajeros</div>
+    </div>
+    <a class="btn-salir" href="propietario.html">‹ Volver</a>
+  </div>
+
+  <!-- Selector de placa / bus -->
+  <div class="placa-bar">
+    <input class="placa-in" id="placaIn" value="TAL-866" maxlength="10" autocomplete="off" spellcheck="false" placeholder="PLACA">
+    <button class="placa-btn" id="placaBtn">Ver</button>
+  </div>
+
+  <!-- Estado de la cámara / detección -->
+  <div class="pulso-wrap off" id="estadoWrap">
+    <div class="pulso"></div>
+    <div class="pulso-txt" id="estadoTxt">Sin señal</div>
+    <div class="pulso-sub" id="estadoSub">—</div>
+  </div>
+
+  <div class="contenido">
+
+    <!-- A bordo -->
+    <div class="abordo">
+      <div class="lbl">Pasajeros a bordo (estimado)</div>
+      <div class="val" id="vAbordo">0</div>
+      <div class="uni">personas</div>
+    </div>
+
+    <!-- Subieron / Bajaron -->
+    <div class="metric-grid">
+      <div class="metric-card">
+        <div class="ico">⬆️</div>
+        <div class="metric-lbl">Subieron</div>
+        <div class="metric-val up" id="vSuben">0</div>
+      </div>
+      <div class="metric-card">
+        <div class="ico">⬇️</div>
+        <div class="metric-lbl">Bajaron</div>
+        <div class="metric-val down" id="vBajan">0</div>
+      </div>
+    </div>
+
+    <!-- Estadísticas de hoy -->
+    <div class="seccion-titulo">Estadísticas de hoy</div>
+    <div class="card">
+      <div class="fila"><span class="lbl">Total subidas</span><span class="val" id="vHoySube">0</span></div>
+      <div class="fila"><span class="lbl">Total bajadas</span><span class="val" id="vHoyBaja">0</span></div>
+      <div class="fila"><span class="lbl">Registros</span><span class="val" id="vHoyReg">0</span></div>
+    </div>
+
+    <!-- Historial -->
+    <div class="seccion-titulo">Historial de conteos</div>
+    <div class="card" id="histCard">
+      <div class="empty"><div class="ico">🗂️</div>Aún no hay registros para esta placa.</div>
+    </div>
+
+    <div class="nota">
+      El <strong>video en vivo</strong> se procesa en el computador con RF-DETR y
+      <strong>nunca sale de ahí</strong>: aquí solo se muestran los números.
+      No se guardan imágenes de pasajeros.
+    </div>
+
+  </div>
+</div>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.0/firebase-app.js";
+import { getAuth, signInAnonymously, onAuthStateChanged }
+  from "https://www.gstatic.com/firebasejs/11.0.0/firebase-auth.js";
+import { getFirestore, doc, onSnapshot, collection, query, where, orderBy, limit, getDocs }
+  from "https://www.gstatic.com/firebasejs/11.0.0/firebase-firestore.js";
+
+// Mismo proyecto que el resto de TUNIM. Config PÚBLICA (no es secreto).
+const firebaseConfig = {
+  apiKey: "AIzaSyB79LJkoSH9pGy7H7U3jAyRt0ge_Hm0Jvc",
+  authDomain: "tunim-9064e.firebaseapp.com",
+  projectId: "tunim-9064e",
+  storageBucket: "tunim-9064e.firebasestorage.app",
+  messagingSenderId: "948598556990",
+  appId: "1:948598556990:web:00390ceefa5e5962f5846f"
+};
+// Nombre propio: su sesión anónima no interfiere con otras páginas de TUNIM.
+const app = initializeApp(firebaseConfig, "conteo");
+const auth = getAuth(app);
+const db = getFirestore(app);
+
+const $ = id => document.getElementById(id);
+let placa = ($("placaIn").value || "").trim().toUpperCase();
+let unsubVivo = null;
+let ultimoMs = 0;   // última actualización recibida (ms)
+
+function hoyISO(){ return new Date().toLocaleDateString("en-CA"); } // YYYY-MM-DD
+
+// ── Estado de cámara: en vivo si hubo actualización hace < 12 s ──
+function refrescarEstado(){
+  const wrap = $("estadoWrap");
+  if(!ultimoMs){ wrap.classList.add("off"); $("estadoTxt").textContent="Sin señal"; $("estadoSub").textContent="—"; return; }
+  const seg = Math.round((Date.now() - ultimoMs)/1000);
+  if(seg < 12){
+    wrap.classList.remove("off"); $("estadoTxt").textContent="Cámara en vivo";
+    $("estadoSub").textContent = "hace " + seg + " s";
+  }else{
+    wrap.classList.add("off"); $("estadoTxt").textContent="Sin señal";
+    $("estadoSub").textContent = "hace " + (seg>99?"99+":seg) + " s";
+  }
+}
+setInterval(refrescarEstado, 1000);
+
+function msDe(v){
+  if(!v) return 0;
+  if(typeof v.toMillis === "function") return v.toMillis();
+  if(typeof v === "number") return v;
+  return 0;
+}
+
+// ── Suscripción al documento en vivo de la placa ──
+function escuchar(p){
+  if(unsubVivo){ unsubVivo(); unsubVivo = null; }
+  placa = p;
+  $("vAbordo").textContent="0"; $("vSuben").textContent="0"; $("vBajan").textContent="0";
+  ultimoMs = 0; refrescarEstado();
+  try{
+    unsubVivo = onSnapshot(doc(db,"conteo_vivo",placa), snap=>{
+      if(!snap.exists()){ return; }
+      const d = snap.data();
+      $("vSuben").textContent  = d.suben  ?? 0;
+      $("vBajan").textContent  = d.bajan  ?? 0;
+      $("vAbordo").textContent = (d.aBordo ?? ((d.suben||0)-(d.bajan||0)));
+      ultimoMs = msDe(d.actualizado) || Date.now();
+      refrescarEstado();
+    }, err=>{ console.warn("conteo_vivo:", err.code); });
+  }catch(e){ console.warn(e); }
+  cargarHistorial(p);
+}
+
+// ── Historial + estadísticas de hoy ──
+async function cargarHistorial(p){
+  try{
+    const q = query(collection(db,"conteo_historial"),
+                    where("placa","==",p), orderBy("ts","desc"), limit(20));
+    const res = await getDocs(q);
+    const card = $("histCard");
+    if(res.empty){
+      card.innerHTML = '<div class="empty"><div class="ico">🗂️</div>Aún no hay registros para esta placa.</div>';
+      $("vHoySube").textContent="0"; $("vHoyBaja").textContent="0"; $("vHoyReg").textContent="0";
+      return;
+    }
+    let html=""; let hs=0, hb=0, hr=0; const hoy=hoyISO();
+    res.forEach(docu=>{
+      const d = docu.data();
+      const ms = msDe(d.ts);
+      const et = ms ? new Date(ms).toLocaleString("es-CO",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"}) : (d.fecha||"—");
+      html += '<div class="fila"><span class="lbl">'+et+'</span><span class="val">↑'+(d.suben??0)+'  ↓'+(d.bajan??0)+'  ·  '+(d.aBordo??0)+'</span></div>';
+      if(d.fecha===hoy){ hs+=d.suben||0; hb+=d.bajan||0; hr++; }
+    });
+    card.innerHTML = html;
+    $("vHoySube").textContent=hs; $("vHoyBaja").textContent=hb; $("vHoyReg").textContent=hr;
+  }catch(e){ console.warn("historial:", e.code||e); }
+}
+
+// ── Botón/placa ──
+$("placaBtn").addEventListener("click", ()=>{
+  const p = ($("placaIn").value||"").trim().toUpperCase();
+  if(p) escuchar(p);
+});
+$("placaIn").addEventListener("keydown", e=>{ if(e.key==="Enter") $("placaBtn").click(); });
+
+// ── Arranque: login anónimo (como la app) y a escuchar ──
+onAuthStateChanged(auth, u=>{ if(u) escuchar(placa); });
+signInAnonymously(auth).catch(err=>{
+  console.warn("Auth anónima no disponible:", err.code);
+  // La interfaz igual se muestra; los datos aparecen cuando haya auth + reglas.
+});
+</script>
+</body>
+</html>
