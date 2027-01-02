@@ -36,7 +36,7 @@ registro.html, que sí funciona. -->
 <!-- ══ FIREBASE SDK ══ -->
 <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.0/firebase-app.js";
-  import { getFirestore, doc, setDoc, getDoc, collection, addDoc, query, where, orderBy, getDocs, serverTimestamp, increment }
+  import { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, setDoc, getDoc, collection, addDoc, writeBatch, query, where, orderBy, getDocs, serverTimestamp, increment }
     from "https://www.gstatic.com/firebasejs/11.0.0/firebase-firestore.js";
   import { getAuth, signInAnonymously, onAuthStateChanged }
     from "https://www.gstatic.com/firebasejs/11.0.0/firebase-auth.js";
@@ -52,14 +52,23 @@ registro.html, que sí funciona. -->
   };
 
   const app = initializeApp(firebaseConfig);
-  const db  = getFirestore(app);
+  // ── #1 (confiabilidad) Persistencia offline DURABLE — API moderna Firebase 11 ──
+  // Las escrituras pendientes sobreviven al cierre/recarga de la app y se
+  // reenvían solas al reconectar (antes se perdían: enableIndexedDbPersistence
+  // quedó deprecado y sin reemplazo). persistentMultipleTabManager evita que
+  // se rompa si el conductor abre TUNIM en dos pestañas. Si el navegador no
+  // lo soporta, cae a getFirestore normal para no dejar la app sin Firestore.
+  let db;
+  try{
+    db = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });
+  }catch(e){
+    console.warn("persistentLocalCache no disponible, uso cache en memoria:", e);
+    db = getFirestore(app);
+  }
   const auth = getAuth(app);
 
-  // Persistencia offline — API moderna Firebase 11
-  // enableIndexedDbPersistence está deprecado en v11
-
   // Exponer globalmente para usar desde el script principal
-  window._fb = { db, doc, setDoc, getDoc, collection, addDoc, query, where, orderBy, getDocs, serverTimestamp, increment, auth };
+  window._fb = { db, doc, setDoc, getDoc, collection, addDoc, writeBatch, query, where, orderBy, getDocs, serverTimestamp, increment, auth };
   window._fbReady = false;
 
   // ── RESILIENTE, SIN MODO LOCAL (31 ago 2026) ──
@@ -2774,8 +2783,23 @@ async function sincronizarConfigFirebase(){
 async function guardarPasajeroFirebase(reg){
   if(!fbListo||!window._fb||!configTurno.placa) return;
   try{
-    const {db,doc,collection,addDoc,setDoc,serverTimestamp,increment}=window._fb;
-    await addDoc(collection(db,"pasajeros"),{
+    const {db,doc,writeBatch,serverTimestamp,increment}=window._fb;
+    const uidCreador = window._fb?.auth?.currentUser?.uid || "";
+    const idTurno = configTurno.idTurno || "";
+    // ── #2 + #3 — Registro idempotente y contadores atómicos ──
+    // id determinista ${idTurno}-${seq} (seq monótona): un reintento NO crea
+    // un segundo documento de pasajero. Los dos increment (vehiculos y
+    // conductores) van en el MISMO writeBatch que la creación del pasajero:
+    // la regla de /pasajeros es SOLO-CREAR, así que si el pasajero ya existía
+    // el lote COMPLETO se rechaza y los contadores NO se vuelven a sumar
+    // → sin doble conteo. La cédula se hashea igual que antes (mismo doc).
+    const seq = reg.seq || (estado.seqPax||0);
+    const idPax = idTurno + "-" + seq;
+    let cedulaHashProductividad = null;
+    if(configTurno.cedula){ cedulaHashProductividad = await hashSHA(configTurno.cedula); }
+
+    const batch = writeBatch(db);
+    batch.set(doc(db,"pasajeros",idPax),{
       placa: configTurno.placa,
       fechaInicio: configTurno.fechaInicio,
       rutaNombre: reg.nombre,
@@ -2784,52 +2808,34 @@ async function guardarPasajeroFirebase(reg){
       viaje: reg.viaje,
       hora: reg.hora,
       numPasajero: reg.num,
-      // ── SPRINT 3 (1 sep 2026) — Productividad por conductor ──
-      // Antes solo se guardaba la placa; sin la cédula del conductor
-      // era imposible saber quién produjo cada pasajero cuando varios
-      // conductores (titular/relevador) usan el mismo vehículo.
-      idTurno: configTurno.idTurno || "",
+      // cédula/nombre del conductor (Sprint 3) + UID para la regla (21 sep 2026):
+      // la regla compara uidCreador contra uidConductor de turnos_activos/{idTurno}.
+      idTurno: idTurno,
       cedulaConductor: configTurno.cedula || "",
       nombreConductor: configTurno.nombreConductor || "",
-      // ── SEGURIDAD (21 sep 2026) ──
-      // El UID de quien realmente escribe este documento — la regla
-      // de Firestore comparará esto contra el uidConductor guardado
-      // en turnos_activos/{idTurno}, así solo el dispositivo que
-      // inició el turno puede seguir registrando pasajeros en él.
-      uidCreador: window._fb?.auth?.currentUser?.uid || "",
+      uidCreador: uidCreador,
       registradoEn: serverTimestamp()
     });
-
-    // ── CORRECCIÓN DE COSTOS (31 ago 2026) ──
-    // Mantener un contador en tiempo real en vehiculos/{placa}, en vez
-    // de que admin.html tenga que releer TODOS los pasajeros cada vez
-    // que quiere mostrar el total. Esto evita miles de lecturas
-    // innecesarias — ver aviso de límite excedido en Firebase Console.
-    setDoc(doc(db,"vehiculos",configTurno.placa),{
+    // Contadores en tiempo real (evitan que admin.html relea TODOS los pasajeros)
+    batch.set(doc(db,"vehiculos",configTurno.placa),{
       totalPasajeros: increment(1),
       totalRecaudo:   increment(reg.precio||0)
-    },{merge:true}).catch(()=>{});
-
-    // ── SPRINT 3 (1 sep 2026) — Productividad por conductor ──
-    // Mismo patrón de contador en tiempo real, ahora acumulado por
-    // cédula del conductor en vez de por placa. Permite saber cuánto
-    // produjo cada persona sin importar qué vehículo manejó ese día
-    // (relevo entre TAL-866 y TZT-414, por ejemplo).
-    // IMPORTANTE: usa el mismo hashSHA() que valida el login del
-    // conductor, para escribir en el MISMO documento que ya existe
-    // en conductores/ — nunca duplicar con la cédula sin hashear.
-    if(configTurno.cedula){
-      const cedulaHashProductividad = await hashSHA(configTurno.cedula);
-      setDoc(doc(db,"conductores",cedulaHashProductividad),{
+    },{merge:true});
+    if(cedulaHashProductividad){
+      batch.set(doc(db,"conductores",cedulaHashProductividad),{
         totalPasajerosHistorico: increment(1),
         totalRecaudoHistorico:   increment(reg.precio||0),
         ultimaPlacaUsada: configTurno.placa,
         ultimoRegistro: serverTimestamp()
-      },{merge:true}).catch(()=>{});
+      },{merge:true});
     }
+    await batch.commit();
 
     setSyncStatus("ok");
   }catch(e){
+    // Mismo manejo que antes: si algo falla (red, o reintento de un id ya
+    // existente rechazado por la regla solo-crear), queda "pending". La
+    // idempotencia NO depende de este catch: es estructural (lote atómico).
     setSyncStatus("pending");
   }
 }
@@ -2935,7 +2941,8 @@ function estadoDefault(){
     historial:[],
     turnoInicio:new Date().toISOString(),
     viajeActual:1,
-    diaActual:diaKey()
+    diaActual:diaKey(),
+    seqPax:0
   };
 }
 
@@ -2950,6 +2957,7 @@ function cargarEstado(){
       // (ver verificarCambioDia() + modal de confirmación).
       if(!p.conteos||p.conteos.length!==RUTAS.length)return estadoDefault();
       if(!p.conteosViaje)p.conteosViaje=[new Array(RUTAS.length).fill(0),new Array(RUTAS.length).fill(0),new Array(RUTAS.length).fill(0)];
+      if(typeof p.seqPax!=="number")p.seqPax=0; // #2 contador monótono para id idempotente de pasajero
       return p;
     }
   }catch(e){}
@@ -4141,8 +4149,12 @@ function registrar(idx){
   const ruta=getRutas()[idx]||RUTAS[idx]; // getRutas() primero, fallback a RUTAS
   const ahora=horaColombiaActual();
   const totalHoy=estado.historial.length+1;
+  // ── #2 — Secuencia monótona por turno para id idempotente del pasajero ──
+  // NO usar 'num' (se reutiliza al deshacer y se satura en 301). seqPax solo
+  // sube, se persiste con guardarEstado() y nunca baja → id único por turno.
+  estado.seqPax=(estado.seqPax||0)+1;
   const reg={idx,nombre:ruta.nombre,precio:ruta.precio,viaje:viajeActual,
-    hora:formatHoraCol(ahora),num:totalHoy};
+    hora:formatHoraCol(ahora),num:totalHoy,seq:estado.seqPax};
 
   // P0-05: Validar integridad del registro antes de guardar
   if(!validarPasajero(reg)){
