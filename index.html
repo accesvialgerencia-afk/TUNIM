@@ -2754,6 +2754,16 @@ async function sincronizarConfigFirebase(){
       turnoActivoHoyId: idTurno
     },{merge:true});
 
+    // ── F0.2 — Proyección pública del turno SIN PII (para el agente de cámara) ──
+    // Solo placa, idTurno, estado y recencia. No expone cédula ni nombre.
+    await setDoc(doc(db,"turno_publico",configTurno.placa),{
+      placa: configTurno.placa,
+      idTurno,
+      estado: "Activo",
+      actualizado: serverTimestamp(),
+      version: 1
+    },{merge:true});
+
     setSyncStatus("ok");
   }catch(e){
     console.warn("Firebase sync error:",e);
@@ -2862,6 +2872,14 @@ async function guardarLiquidacionFirebase(resumen){
       produccion:        resumen.total||0,
       pasajeros:         resumen.pax||0,
       ultimaActualizacion: serverTimestamp()
+    },{merge:true}).catch(()=>{});
+    // ── F0.2 — Marcar la proyección pública del turno como Cerrado ──
+    setDoc(doc(db,"turno_publico",configTurno.placa),{
+      placa: configTurno.placa,
+      idTurno: idTurnoLiq,
+      estado: "Cerrado",
+      actualizado: serverTimestamp(),
+      version: 1
     },{merge:true}).catch(()=>{});
     setSyncStatus("ok");
   }catch(e){ setSyncStatus("pending"); }
