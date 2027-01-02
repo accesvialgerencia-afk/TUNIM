@@ -1,21 +1,29 @@
 """
 TUNIM - Agente de conteo (RF-DETR entrenado 2 clases -> Firestore)
 ==================================================================
-VERSION FLUIDA (3 hilos), para que el video NO se congele en CPU:
+VERSION FLUIDA (3 hilos) + F1: LIGADO AL TURNO ACTIVO.
   - Hilo CAMARA: solo lee y guarda el cuadro MAS NUEVO (descarta viejos -> sin lag).
-  - Hilo DETECCION: corre RF-DETR + ByteTrack + conteo por linea, sin frenar el video.
-  - Hilo FIRESTORE: sube SOLO numeros a conteo_vivo/{BUS_ID} (login anonimo, sin llaves).
-  - Hilo PRINCIPAL: solo dibuja y muestra -> se ve fluido aunque la IA vaya mas lenta.
+  - Hilo DETECCION: RF-DETR + ByteTrack + conteo por linea (conteo por DELTAS).
+  - Hilo FIRESTORE: resuelve el idTurno activo del vehiculo y sube SOLO numeros
+    a conteo_vivo/{PLACA} (login anonimo, sin llaves).
+  - Hilo PRINCIPAL: solo dibuja y muestra -> fluido.
 
-Cuenta por la clase CUERPO (class_id = 1). Solo cuenta ids de rastreo confirmados
-(>=0) para no inflar el conteo con detecciones inestables. El video nunca se guarda.
+F1 (integracion con TUNIM):
+  - Ya NO usa "BUS_001". Se configura con la PLACA REAL del vehiculo.
+  - Consulta turnos_activos (where placa == PLACA) para obtener el idTurno ACTIVO.
+  - Estampa idTurno en conteo_vivo/{PLACA}  (requiere ampliar la regla de Firestore:
+    agregar 'idTurno' a la lista de campos permitidos de conteo_vivo).
+  - Si el turno cambia, REINICIA el conteo (no asocia eventos al turno anterior).
+  - El acumulado local guarda el idTurno: al reiniciar, solo continua si es el mismo turno.
+  - El conteo NUNCA escribe dinero ni toca liquidaciones/pasajeros.
 
+Cuenta por la clase CUERPO (class_id = 1). Solo cuenta ids de rastreo confirmados.
 Licencia: RF-DETR (Apache-2.0) + supervision (MIT). Comercial OK.
 Requisitos: pip install rfdetr supervision trackers opencv-python requests
 """
 
 import cv2, time, json, os, threading
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import requests
 import supervision as sv
 from rfdetr import RFDETRNano
@@ -24,22 +32,25 @@ from trackers import ByteTrackTracker
 # ============================ CONFIGURACION ============================
 ESP32_IP   = "192.168.40.85"
 STREAM_URL = f"http://{ESP32_IP}:81/stream"
-BUS_ID     = "BUS_001"
+
+PLACA      = "TAL-866"            # PLACA REAL del vehiculo (antes era BUS_001 fijo)
+DOC_ID     = PLACA.replace("/", "-")   # id del documento en conteo_vivo
 
 MODEL_PATH  = r"C:\tunim\checkpoint_best_total.pth"
 NUM_CLASSES = 2
-CUERPO_CLASS = 1           # 0 = Cabeza, 1 = Cuerpo  -> contamos CUERPO
-CONF = 0.60                # subir a 0.65-0.70 si hay falsos positivos
+CUERPO_CLASS = 1
+CONF = 0.60
 
-INFERENCE_WIDTH = 480      # ancho al que se reduce para inferir
-INFER_SLEEP = 0.0          # pausa opcional entre detecciones (sube para menos CPU/calor)
+INFERENCE_WIDTH = 480
+INFER_SLEEP = 0.0
 
-LINE_Y_FRAC = 0.50         # posicion de la linea de conteo (0=arriba,1=abajo)
-SWAP_DIR    = False        # si suben/bajan salen al reves, ponlo True
+LINE_Y_FRAC = 0.50
+SWAP_DIR    = False
 
 API_KEY    = "AIzaSyB79LJkoSH9pGy7H7U3jAyRt0ge_Hm0Jvc"   # config PUBLICA (no es secreto)
 PROJECT_ID = "tunim-9064e"
-WRITE_EVERY_S = 2.0
+WRITE_EVERY_S  = 2.0
+REFRESH_TURNO_S = 20.0            # cada cuanto re-consulta el turno activo
 STATE_FILE = r"C:\tunim\conteo_estado.json"
 # ======================================================================
 
@@ -48,13 +59,24 @@ estado = {"suben": 0, "bajan": 0, "aBordo": 0, "camara_ok": False}
 estado_lock = threading.Lock()
 detener = threading.Event()
 
-# --- ultimo cuadro de la camara (productor: hilo camara) ---
+# --- turno activo resuelto desde turnos_activos ---
+turno_lock = threading.Lock()
+turno = {"idTurno": None}
+
+# --- ultimo cuadro de la camara ---
 frame_lock = threading.Lock()
 frame_actual = {"img": None}
 
-# --- ultimo resultado de deteccion (productor: hilo deteccion) ---
+# --- ultimo resultado de deteccion ---
 res_lock = threading.Lock()
 resultado = {"det": None, "nw": 0, "nh": 0}
+
+
+# ───────────────────── Utilidades de tiempo ─────────────────────
+def yyyymmdd_col(offset_dias=0):
+    # Fecha en Colombia (UTC-5), formato AAAAMMDD
+    d = datetime.now(timezone.utc) - timedelta(hours=5) - timedelta(days=offset_dias)
+    return d.strftime("%Y%m%d")
 
 
 # ───────────────────── Firestore (REST, sin llaves) ─────────────────────
@@ -66,18 +88,59 @@ def login_anonimo():
     r.raise_for_status()
     return r.json()["idToken"]
 
-def escribir(token, s):
+def resolver_idturno(token):
+    """Consulta turnos_activos where placa == PLACA y devuelve el idTurno ACTIVO
+    (el mas reciente por horaInicio, cuya fecha sea de hoy o ayer). None si no hay."""
     url = (f"https://firestore.googleapis.com/v1/projects/{PROJECT_ID}"
-           f"/databases/(default)/documents/conteo_vivo/{BUS_ID}")
+           f"/databases/(default)/documents:runQuery")
+    body = {"structuredQuery": {
+        "from": [{"collectionId": "turnos_activos"}],
+        "where": {"fieldFilter": {
+            "field": {"fieldPath": "placa"},
+            "op": "EQUAL",
+            "value": {"stringValue": PLACA}}},
+        "limit": 20
+    }}
+    validas = {yyyymmdd_col(0), yyyymmdd_col(1)}   # hoy o ayer (turnos que cruzan medianoche)
+    try:
+        r = requests.post(url, headers={"Authorization": f"Bearer {token}"}, json=body, timeout=8)
+        if r.status_code != 200:
+            print("Consulta turno:", r.status_code, r.text[:140]); return None
+        activos = []
+        for fila in r.json():
+            doc = fila.get("document")
+            if not doc:
+                continue
+            f = doc.get("fields", {})
+            idt   = f.get("idTurno", {}).get("stringValue", "")
+            est   = f.get("estadoTurno", {}).get("stringValue", "")
+            hora  = f.get("horaInicio", {}).get("stringValue", "")
+            # idTurno = TUN-AAAAMMDD-PLACA-CEDULA -> extraer la fecha
+            partes = idt.split("-")
+            fecha_idt = partes[1] if len(partes) >= 2 else ""
+            if idt and est == "Activo" and fecha_idt in validas:
+                activos.append((hora, idt))
+        if not activos:
+            return None
+        activos.sort()            # por horaInicio; el ultimo es el mas reciente
+        return activos[-1][1]
+    except Exception as e:
+        print("Sin red al resolver turno:", type(e).__name__)
+        return None
+
+def escribir(token, s, idTurno):
+    url = (f"https://firestore.googleapis.com/v1/projects/{PROJECT_ID}"
+           f"/databases/(default)/documents/conteo_vivo/{DOC_ID}")
     ahora = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     body = {"fields": {
-        "placa":       {"stringValue": BUS_ID},
+        "placa":       {"stringValue": PLACA},
+        "idTurno":     {"stringValue": idTurno or ""},
         "suben":       {"integerValue": str(s["suben"])},
         "bajan":       {"integerValue": str(s["bajan"])},
         "aBordo":      {"integerValue": str(s["aBordo"])},
         "actualizado": {"timestampValue": ahora},
         "camara":      {"stringValue": "ok" if s["camara_ok"] else "sin_senal"},
-        "deteccion":   {"stringValue": "activa"},
+        "deteccion":   {"stringValue": "activa" if idTurno else "sin_turno"},
     }}
     try:
         r = requests.patch(url, headers={"Authorization": f"Bearer {token}"}, json=body, timeout=8)
@@ -85,25 +148,60 @@ def escribir(token, s):
             token = login_anonimo()
             r = requests.patch(url, headers={"Authorization": f"Bearer {token}"}, json=body, timeout=8)
         if r.status_code != 200:
-            print("Firestore:", r.status_code, r.text[:140])
+            print("Firestore:", r.status_code, r.text[:160])
     except Exception as e:
         print("Sin red hacia Firestore (se reintenta):", type(e).__name__)
     return token
 
 def firestore_loop():
     token = None
+    ciclos = 0
+    inicializado = False
+    cada = max(1, int(REFRESH_TURNO_S / WRITE_EVERY_S))
     while not detener.wait(WRITE_EVERY_S):
         if token is None:
             try:
                 token = login_anonimo(); print("Login anonimo OK.")
             except Exception as e:
                 print("No pude autenticar (reintenta):", type(e).__name__); continue
+
+        # ── Resolver / refrescar el turno activo ──
+        if (not inicializado) or (ciclos % cada == 0):
+            idt = resolver_idturno(token)
+            with turno_lock:
+                prev = turno["idTurno"]
+            if not inicializado:
+                # Primera resolucion: continuar el acumulado SOLO si es el mismo turno
+                if idt and estado_guardado and estado_guardado.get("idTurno") == idt:
+                    with estado_lock:
+                        estado["suben"] = estado_guardado.get("suben", 0)
+                        estado["bajan"] = estado_guardado.get("bajan", 0)
+                        estado["aBordo"] = max(0, estado["suben"] - estado["bajan"])
+                    print("Reanudando turno", idt)
+                else:
+                    with estado_lock:
+                        estado["suben"] = 0; estado["bajan"] = 0; estado["aBordo"] = 0
+                    print("Turno activo:", idt)
+                with turno_lock:
+                    turno["idTurno"] = idt
+                inicializado = True
+            elif idt != prev:
+                # Cambio de turno -> NO asociar eventos al turno anterior: reiniciar
+                with estado_lock:
+                    estado["suben"] = 0; estado["bajan"] = 0; estado["aBordo"] = 0
+                with turno_lock:
+                    turno["idTurno"] = idt
+                print("Turno cambio ->", idt)
+        ciclos += 1
+
         with estado_lock:
             s = dict(estado)
-        token = escribir(token, s)
+        with turno_lock:
+            idt_actual = turno["idTurno"]
+        token = escribir(token, s, idt_actual)
         try:
             with open(STATE_FILE, "w") as f:
-                json.dump({"suben": s["suben"], "bajan": s["bajan"]}, f)
+                json.dump({"idTurno": idt_actual, "suben": s["suben"], "bajan": s["bajan"]}, f)
         except Exception:
             pass
 
@@ -114,17 +212,19 @@ def cargar_estado():
         try:
             with open(STATE_FILE) as f:
                 d = json.load(f)
-                return int(d.get("suben", 0)), int(d.get("bajan", 0))
+                return {"idTurno": d.get("idTurno"),
+                        "suben": int(d.get("suben", 0)),
+                        "bajan": int(d.get("bajan", 0))}
         except Exception:
             pass
-    return 0, 0
+    return None
 
 
 # ───────────────────── Hilo CAMARA (siempre el cuadro mas nuevo) ─────────────────────
 def abrir_camara():
     cap = cv2.VideoCapture(STREAM_URL)
     try:
-        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)   # menos lag (si el backend lo respeta)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
     except Exception:
         pass
     return cap
@@ -146,16 +246,18 @@ def grabber_loop():
             continue
         fallos = 0
         with frame_lock:
-            frame_actual["img"] = frame          # guarda SOLO el mas nuevo
+            frame_actual["img"] = frame
         with estado_lock:
             estado["camara_ok"] = True
     if cap is not None:
         cap.release()
 
 
-# ───────────────────── Hilo DETECCION ─────────────────────
-def inferencia_loop(model, tracker, base_sube, base_baja):
+# ───────────────────── Hilo DETECCION (conteo por DELTAS) ─────────────────────
+def inferencia_loop(model, tracker):
     line = None
+    prev_in = 0
+    prev_out = 0
     while not detener.is_set():
         with frame_lock:
             img = frame_actual["img"]
@@ -171,10 +273,9 @@ def inferencia_loop(model, tracker, base_sube, base_baja):
 
         det = model.predict(rgb, threshold=CONF)
         if det.class_id is not None:
-            det = det[det.class_id == CUERPO_CLASS]        # solo CUERPO
+            det = det[det.class_id == CUERPO_CLASS]
         det = tracker.update(det, frame=small, timestamp=time.monotonic())
 
-        # Contar SOLO ids confirmados (>=0): evita inflar con detecciones inestables
         if det.tracker_id is not None:
             det_contar = det[det.tracker_id >= 0]
         else:
@@ -185,12 +286,19 @@ def inferencia_loop(model, tracker, base_sube, base_baja):
             line = sv.LineZone(start=sv.Point(0, y), end=sv.Point(nw, y))
         line.trigger(det_contar)
 
-        cur_sube = line.out_count if SWAP_DIR else line.in_count
-        cur_baja = line.in_count if SWAP_DIR else line.out_count
-        sube = base_sube + cur_sube
-        baja = base_baja + cur_baja
-        with estado_lock:
-            estado.update(suben=sube, bajan=baja, aBordo=max(0, sube - baja))
+        # Conteo por DELTAS: permite reiniciar al cambiar de turno sin tocar la linea
+        ci, co = line.in_count, line.out_count
+        d_in = ci - prev_in
+        d_out = co - prev_out
+        prev_in, prev_out = ci, co
+        d_sube = d_out if SWAP_DIR else d_in
+        d_baja = d_in if SWAP_DIR else d_out
+        if d_sube or d_baja:
+            with estado_lock:
+                estado["suben"] += d_sube
+                estado["bajan"] += d_baja
+                estado["aBordo"] = max(0, estado["suben"] - estado["bajan"])
+
         with res_lock:
             resultado["det"] = det; resultado["nw"] = nw; resultado["nh"] = nh
 
@@ -206,14 +314,11 @@ def main():
     model = RFDETRNano(pretrain_weights=MODEL_PATH, num_classes=NUM_CLASSES)
     tracker = ByteTrackTracker(frame_rate=10, track_activation_threshold=0.50,
                                high_conf_det_threshold=0.60, minimum_consecutive_frames=2)
-    print("Modelo cargado.")
-
-    base_sube, base_baja = cargar_estado()
-    print(f"Acumulado previo -> suben:{base_sube} bajan:{base_baja}")
+    print("Modelo cargado. Placa:", PLACA)
 
     threading.Thread(target=firestore_loop, daemon=True).start()
     threading.Thread(target=grabber_loop, daemon=True).start()
-    threading.Thread(target=inferencia_loop, args=(model, tracker, base_sube, base_baja), daemon=True).start()
+    threading.Thread(target=inferencia_loop, args=(model, tracker), daemon=True).start()
 
     print("Iniciando TUNIM... (tecla 'q' para salir)")
     try:
@@ -245,10 +350,15 @@ def main():
 
             with estado_lock:
                 s = dict(estado)
+            with turno_lock:
+                idt = turno["idTurno"]
+            etiqueta = (idt or "SIN TURNO")
+            cv2.putText(img, f"{PLACA}  {etiqueta}", (15, 30),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 176, 32), 2)
             cv2.putText(img, f"Suben:{s['suben']}  Bajan:{s['bajan']}  A bordo:{s['aBordo']}",
-                        (15, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
+                        (15, 56), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
 
-            cv2.imshow("TUNIM - conteo RF-DETR (fluido)", img)
+            cv2.imshow("TUNIM - conteo RF-DETR (F1)", img)
             if cv2.waitKey(1) & 0xFF == ord("q"):
                 break
     finally:
@@ -257,6 +367,9 @@ def main():
         cv2.destroyAllWindows()
         print("TUNIM detenido.")
 
+
+# Acumulado previo (para reanudar solo si es el mismo turno)
+estado_guardado = cargar_estado()
 
 if __name__ == "__main__":
     main()
